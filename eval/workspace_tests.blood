@@ -1,0 +1,5 @@
+namespace oil.eval
+
+test "eval calls the public agent probe" {
+    assert oil.agent.workspace_probe() == "oil.agent"
+}

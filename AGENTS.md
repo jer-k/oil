@@ -4,9 +4,10 @@ Jeremy is learning how durable agents work by building a framework in Blood. Fri
 
 ## Start here
 
-1. Find the assigned issue in the [implementation roadmap](docs/roadmap.md). The suggested starting point is [issue #1](https://github.com/jer-k/oil/issues/1). Check its prerequisites, GitHub status and [first experiment](docs/questions.md#before-the-first-experiment) before starting. Read the [mission](README.md), [project notes](docs/project.md) and [decision log](docs/decisions.md).
+1. Find the assigned issue in the [implementation roadmap](docs/roadmap.md). Check its prerequisites, GitHub status and [first experiment](docs/questions.md#before-the-first-experiment) before starting. Read the [mission](README.md), [project notes](docs/project.md) and [decision log](docs/decisions.md).
 2. Check the [architecture map](docs/architecture.md) and follow the decision links for the piece under discussion.
-3. Check the working tree before editing. The initial handoff contains documentation only. OpenAI is the first live provider. Local ChatGPT plan access has been researched and still needs a live test. [D34](docs/decisions/local-host.md) sets a replaceable local Blood host with SQLite. Build and test everything on Jeremy’s laptop. Cloudflare is a likely later target. No compiler version, runtime API, directory layout or client library has been chosen.
+3. Check the working tree before editing. Run the [Blood 0.0.30 workspace smoke test](docs/explorations/blood-workspace.md). [Issue #1](https://github.com/jer-k/oil/issues/1) verified an offline native test across `oil.eval` and `oil.agent` and a native build with only `oil.agent` as a dependency. [Issue #2](https://github.com/jer-k/oil/issues/2) asks what request intent and outcome to record around one model call. The runtime API is still open.
+4. Build and test on Jeremy’s laptop. [D34](docs/decisions/local-host.md) sets a replaceable local Blood host with SQLite. Cloudflare is a likely later target. OpenAI is the first live provider. Local ChatGPT plan access has been researched and still needs a live test.
 
 ## Design notes by topic
 

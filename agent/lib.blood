@@ -1,0 +1,6 @@
+namespace oil.agent
+
+/// Temporary probe for the workspace package boundary.
+pub fn workspace_probe() -> str {
+    "oil.agent"
+}
