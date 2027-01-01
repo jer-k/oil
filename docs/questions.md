@@ -32,6 +32,8 @@ Revisit [the lost receipt](explorations/lost-receipt.md) for who can resolve an 
 - **Q45.** Should the loop use a Blood service that loads and commits Oil records, or depend directly on `sql.Db`? Which tests would prove that swapping stores preserves recovery behavior?
 - **Q46.** Which changes must become visible together after a crash? What can an in-memory test establish, and what requires reopening a file after killing the process? See [the storage exploration](explorations/storage.md) and Q11.
 
+For Q45 and Q46, one Oil service demonstrated in-memory commits, reconstruction and loss of history when discarded. Persistent storage and commit behavior after a crash still need a separate experiment. [Model step experiment](explorations/model-step.md)
+
 ## What can Oil promise?
 
 - **Q01.** When Oil can't tell if an external write succeeded, what should it promise the caller? When is it acceptable to stop and say “I don't know”?

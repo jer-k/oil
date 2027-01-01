@@ -1,0 +1,96 @@
+namespace oil.agent
+
+@derive(Eq)
+pub struct ModelAttemptId {
+    pub thread: str,
+    pub run: u64,
+    pub turn: u64,
+    pub step: u64,
+    pub attempt: u64,
+}
+
+@derive(Eq)
+pub struct ModelIntent {
+    pub id: ModelAttemptId,
+    pub model: str,
+    pub input: str,
+}
+
+@derive(Eq)
+pub struct ModelOutcome {
+    pub id: ModelAttemptId,
+    pub response: str,
+}
+
+@derive(Eq)
+pub enum ModelFact {
+    Intent(ModelIntent),
+    Outcome(ModelOutcome),
+}
+
+@derive(Eq)
+pub enum ModelStepState {
+    Empty,
+    AwaitingOutcome(ModelIntent),
+    Completed(ModelIntent, str),
+}
+
+@derive(Copy)
+pub struct InvalidModelHistory {}
+
+priv fn apply_model_fact(state: ModelStepState, fact: ModelFact) -> ModelStepState
+fails { InvalidModelHistory } {
+    if state is .Empty && fact is .Intent(intent) {
+        return .AwaitingOutcome(intent.clone())
+    }
+    if state is .AwaitingOutcome(intent) && fact is .Outcome(outcome) && intent.id == outcome.id {
+        return .Completed(intent.clone(), outcome.response.clone())
+    }
+    fail InvalidModelHistory {}
+}
+
+/// Reconstructs the one-attempt experiment from an ordered snapshot.
+pub fn rebuild_model_step(facts: [ModelFact]) -> ModelStepState fails { InvalidModelHistory } {
+    let state: ModelStepState = .Empty
+    for fact in facts {
+        state = apply_model_fact(state, fact)?
+    }
+    state
+}
+
+/// Primary storage for the single model attempt under test.
+pub service PrimaryStore {
+    fn commit(fact: ModelFact) fails { InvalidModelHistory }
+    fn read() -> Vec<ModelFact>
+}
+
+priv fn drop_model_history(move history: Mutex<Vec<ModelFact>>) {
+    let _ = Mutex.into_inner(move history)
+}
+
+/// Each provision owns one history for the duration of its scope.
+pub layer PrimaryStore.InMemory(): PrimaryStore {
+    let history: Mutex<Vec<ModelFact>> = Mutex.new<Vec<ModelFact>>([])
+    defer drop_model_history(move history)
+
+    fn commit(fact: ModelFact) fails { InvalidModelHistory } {
+        let committed = Mutex.with<Vec<ModelFact>, Result<(), InvalidModelHistory>>(
+            history,
+            |mut facts: Vec<ModelFact>| {
+                try {
+                    let state = rebuild_model_step(facts)?
+                    let _ = apply_model_fact(state, fact)?
+                    facts.push(fact.clone())
+                    .Ok(())
+                } catch { error => .Err(error) }
+            },
+        )
+        committed?
+    }
+
+    fn read() -> Vec<ModelFact> {
+        Mutex.with<Vec<ModelFact>, Vec<ModelFact>>(history, |mut facts: Vec<ModelFact>| {
+            facts.clone()
+        })
+    }
+}

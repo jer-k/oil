@@ -1,0 +1,82 @@
+namespace oil.agent
+
+priv fn dinner_intent() -> ModelIntent {
+    ModelIntent {
+        id: ModelAttemptId { thread: "household", run: 2, turn: 3, step: 4, attempt: 1 },
+        model: "dinner-fixture",
+        input: "Suggest one dinner for Sunday.",
+    }
+}
+
+test "model step commits intent before the synthetic response and rebuilds twice" {
+    let intent = dinner_intent()
+    let intent_fact: ModelFact = .Intent(intent.clone())
+    let response = "Make lentil soup."
+
+    let (first_read, second_read) = provide { PrimaryStore.InMemory } {
+        PrimaryStore.commit(intent_fact)?
+        let before_response = PrimaryStore.read()
+        assert before_response == [intent_fact.clone()]
+
+        let outcome_fact: ModelFact = .Outcome(ModelOutcome {
+            id: intent.id.clone(),
+            response: response.clone(),
+        })
+        PrimaryStore.commit(outcome_fact)?
+        (PrimaryStore.read(), PrimaryStore.read())
+    }
+
+    let outcome_fact: ModelFact = .Outcome(ModelOutcome {
+        id: intent.id.clone(),
+        response: response.clone(),
+    })
+    let expected: Vec<ModelFact> = [intent_fact, outcome_fact]
+    assert first_read == expected
+    assert second_read == expected
+
+    let completed: ModelStepState = .Completed(intent, response)
+    assert rebuild_model_step(first_read)? == completed
+    assert rebuild_model_step(second_read)? == completed
+
+    provide { PrimaryStore.InMemory } {
+        assert PrimaryStore.read().is_empty()
+    }
+}
+
+test "model step distinguishes an intent with no outcome from an empty store" {
+    provide { PrimaryStore.InMemory } {
+        let intent = dinner_intent()
+        PrimaryStore.commit(.Intent(intent.clone()))?
+        let pending: ModelStepState = .AwaitingOutcome(intent)
+        assert rebuild_model_step(PrimaryStore.read())? == pending
+    }
+
+    provide { PrimaryStore.InMemory } {
+        let facts = PrimaryStore.read()
+        assert facts.is_empty()
+        let empty: ModelStepState = .Empty
+        assert rebuild_model_step(facts)? == empty
+    }
+}
+
+test "model step rejects outcomes without a matching committed attempt" {
+    provide { PrimaryStore.InMemory } {
+        let intent = dinner_intent()
+        let other_attempt = intent.id.clone()
+        other_attempt.attempt += 1
+        let other_outcome: ModelFact = .Outcome(ModelOutcome {
+            id: other_attempt,
+            response: "Make rice and beans.",
+        })
+
+        let orphan: Result<(), InvalidModelHistory> = try PrimaryStore.commit(other_outcome)
+        assert orphan.is_err()
+        assert PrimaryStore.read().is_empty()
+
+        let intent_fact: ModelFact = .Intent(intent)
+        PrimaryStore.commit(intent_fact)?
+        let mismatch: Result<(), InvalidModelHistory> = try PrimaryStore.commit(other_outcome)
+        assert mismatch.is_err()
+        assert PrimaryStore.read() == [intent_fact]
+    }
+}
