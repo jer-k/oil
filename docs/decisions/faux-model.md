@@ -15,4 +15,4 @@ Source review on 2026-12-30. No Oil runtime tests have run.
 
 Applications could write their own model doubles. Shipping one gives Oil and its users a shared way to test tool calls and recovery. Oil takes on the cost of keeping the fake faithful as the provider interface evolves. Revisit its scope if scripts start reproducing provider-specific transport behavior.
 
-The scripting API and the [division of responsibility on restart](../explorations/eval-dependencies.md#one-retry-across-a-restart) remain open. [D20](eval-package.md) places the harness in a separate first-party package.
+The [first model experiment](../explorations/faux-model.md) verifies a sequence of outcomes with request inspection. Response factories and the [division of responsibility on restart](../explorations/eval-dependencies.md#one-retry-across-a-restart) remain open. [D20](eval-package.md) places the harness in a separate first-party package.

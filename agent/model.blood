@@ -1,0 +1,40 @@
+namespace oil.agent
+
+@derive(Eq)
+pub struct CodeModeRequest {
+    pub call_id: str,
+    pub source: str,
+}
+
+@derive(Eq)
+pub struct CodeModeResult {
+    /// The call ID of the program request that produced this result.
+    pub call_id: str,
+    pub output: str,
+}
+
+@derive(Eq)
+pub enum ModelResponse {
+    Answer(str),
+    Program(CodeModeRequest),
+}
+
+@derive(Eq)
+pub enum ModelMessage {
+    System(str),
+    User(str),
+    Assistant(ModelResponse),
+    ProgramResult(CodeModeResult),
+}
+
+@derive(Eq)
+pub enum ModelError {
+    Provider(str),
+    /// A call reached the end of a faux model's script.
+    ScriptExhausted,
+}
+
+pub service Model {
+    /// Performs one inference over the caller's messages in conversation order.
+    fn infer(messages: [ModelMessage]) -> ModelResponse fails { ModelError }
+}

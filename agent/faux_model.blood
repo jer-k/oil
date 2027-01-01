@@ -1,0 +1,39 @@
+namespace oil.agent
+
+/// Inspection for the faux model installed in the same provide scope.
+pub service FauxModel {
+    /// Owned snapshots of every inference request in call order, including failed calls.
+    fn requests() -> Vec<Vec<ModelMessage>>
+
+    /// The number of script entries still available.
+    fn remaining() -> u64
+}
+
+/// Each installation consumes its own script in request order, one entry per call.
+pub layer Model.Faux(move script: Vec<Result<ModelResponse, ModelError>>): Model, FauxModel {
+    let received: std.sync.Mutex<Vec<Vec<ModelMessage>>> = std.sync.Mutex.new<Vec<Vec<ModelMessage>>>([])
+
+    fn infer(messages: [ModelMessage]) -> ModelResponse fails { ModelError } {
+        let index = received.with { requests =>
+            let index = requests.len()
+            requests.push(messages.to_vec())
+            index
+        }
+        let .Some(outcome) = script.get_cloned(index) else {
+            fail .ScriptExhausted
+        }
+        match move outcome {
+            .Ok(response) => response,
+            .Err(error) => fail error,
+        }
+    }
+
+    fn requests() -> Vec<Vec<ModelMessage>> {
+        received.with { requests => requests.clone() }
+    }
+
+    fn remaining() -> u64 {
+        let count = received.with { requests => requests.len() }
+        script.len() - std.num.min(script.len(), count)
+    }
+}
