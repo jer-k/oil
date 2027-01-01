@@ -1,118 +1,143 @@
 # Building Oil
 
-Start with [issue #1](https://github.com/jer-k/oil/issues/1) and work through the first four issues one at a time. The first milestone ends with a scripted model completing a conversation offline. Later milestones add real tools, a restartable process and independent evidence that recovery worked.
+The [architecture](architecture.md) shows how Oil fits together. This roadmap gives the recommended build order. Follow the tables from top to bottom and use **Builds on** to find the components each issue needs. Issue numbers stay stable when work moves between milestones.
 
-Use [GitHub issues](https://github.com/jer-k/oil/issues?q=is%3Aissue+sort%3Acreated-asc) for status and [milestones](https://github.com/jer-k/oil/milestones) for the larger goals. The order below is a recommendation. “Builds on” identifies the earlier examples a task uses. Independent experiments can proceed when their inputs are ready. A blocked live sign-in, for example, need not delay offline context tests.
+## How to pick up a component
 
-## Picking up an issue
+1. Check the [GitHub milestones](https://github.com/jer-k/oil/milestones) for current status and any work already underway. Read the [handoff](../AGENTS.md) and the decisions linked from the issue.
+2. Build the smallest public boundary the next component can use. Keep the real agent loop and swap external dependencies through Blood layers. Use the [open questions](questions.md) to identify choices that still need evidence.
+3. Add tests for the component. Use the [household examples](project.md#the-household-assistant) for fixtures and verification. Record the result, how to reproduce it and any unresolved tradeoffs. Discuss changes to settled behavior with Jeremy.
 
-1. Read the [handoff](../AGENTS.md), then follow the issue’s links to the relevant [decisions](decisions.md), [questions](questions.md) and research. A decision records an agreement. A question may include an answer or mark an open choice. A proposed test still needs evidence.
-2. Identify the smallest observable result. Check what the current checkout and local Blood toolchain actually support. Use synthetic household data. Keep application rules in Fridgedoor and general runtime behavior in Oil.
-3. Record what you tried, how to reproduce it, what surprised you and what remains uncertain. Link evidence from the issue. Agree on consequential changes with Jeremy and update the decision log and architecture map when appropriate.
+## How the inner loop fits together
 
-## Why this order
+The [workspace](explorations/blood-workspace.md) separates the runtime from the eval harness. The [in-memory store](https://github.com/jer-k/oil/issues/2) records a model attempt. The [provider interface and faux model](https://github.com/jer-k/oil/issues/3) perform a single inference using that store. The [inner loop](https://github.com/jer-k/oil/issues/4) owns the conversation, decides when to request another inference and hands programs to a replaceable executor.
 
-Start with a model that can inspect its input and a store that can expose its writes. That makes ordering errors easy to see. Add a real executor and local MCP next, then repeat the recording tests with SQLite and a real process restart. Use the resulting failure cases to shape the eval harness. Live inference, long conversations and household scheduling each introduce new variables, so the baseline stays offline. The final milestone collects independent investigations. It does not commit Oil to hosted deployment or reusable automations.
+The first milestone uses an executor double. The next milestone implements actual nested calls, permissions, the sandbox and MCP. This lets the loop tests run without credentials, a database or a script engine. Later integrations can reuse the same tests.
 
-## [01 · First offline agent loop](https://github.com/jer-k/oil/milestone/1)
+## Build order
 
-Start with a reproducible Blood workspace. Stop when the same loop can answer directly or return a Code Mode fixture to a scripted model, with both paths recorded in memory. No credentials or network required for tests.
+### [01 · Inner agent loop](https://github.com/jer-k/oil/milestone/1)
 
-| Issue | Experiment | Builds on |
+Build the offline core of oil.agent in dependency order. Start with the Blood workspace, in-memory execution records and model provider. Integrate them in a loop with an injected Code Mode executor double.
+
+[Design](decisions/agent-loop.md) · [Related questions](questions.md#building-the-first-model-and-tool-loop)
+
+| Issue | Component | Builds on |
 | --- | --- | --- |
 | [#1](https://github.com/jer-k/oil/issues/1) | Set up a reproducible local Blood workspace | Start here |
-| [#2](https://github.com/jer-k/oil/issues/2) | Record one model step in an in-memory primary store | [#1](https://github.com/jer-k/oil/issues/1) |
-| [#3](https://github.com/jer-k/oil/issues/3) | Complete a direct answer with an injectable faux model | [#2](https://github.com/jer-k/oil/issues/2) |
-| [#4](https://github.com/jer-k/oil/issues/4) | Complete the soccer lookup through a Code Mode test double | [#3](https://github.com/jer-k/oil/issues/3) |
+| [#2](https://github.com/jer-k/oil/issues/2) | Implement the in-memory primary store for a model step | [#1](https://github.com/jer-k/oil/issues/1) |
+| [#3](https://github.com/jer-k/oil/issues/3) | Define the model provider interface and implement the faux model | [#2](https://github.com/jer-k/oil/issues/2) |
+| [#4](https://github.com/jer-k/oil/issues/4) | Build the inner agent loop | [#2](https://github.com/jer-k/oil/issues/2), [#3](https://github.com/jer-k/oil/issues/3) |
 
-## [02 · Tools through Code Mode](https://github.com/jer-k/oil/milestone/2)
+### [02 · Code Mode, tools and permissions](https://github.com/jer-k/oil/milestone/2)
 
-Run a real, isolated calendar program against a native handler and a local MCP fixture. Show that authorization, dependency substitution and call tracking survive the switch.
+Implement the path from a program to an authorized tool invocation. Keep the executor, native tools and MCP adapter independently replaceable.
 
-| Issue | Experiment | Builds on |
+[Design](decisions/code-mode.md) · [Related questions](questions.md#tool-permissions)
+
+| Issue | Component | Builds on |
 | --- | --- | --- |
-| [#5](https://github.com/jer-k/oil/issues/5) | Dispatch nested tools with distinct identities and replaceable dependencies | [#4](https://github.com/jer-k/oil/issues/4) |
-| [#6](https://github.com/jer-k/oil/issues/6) | Enforce application authorization and agent permissions on every dispatch | [#5](https://github.com/jer-k/oil/issues/5) |
-| [#7](https://github.com/jer-k/oil/issues/7) | Evaluate a local Code Mode executor with one isolated calendar program | [#6](https://github.com/jer-k/oil/issues/6) |
-| [#8](https://github.com/jer-k/oil/issues/8) | Reach a local MCP server through the same tool dispatcher | [#7](https://github.com/jer-k/oil/issues/7) |
+| [#5](https://github.com/jer-k/oil/issues/5) | Implement tool registration and nested call dispatch | [#4](https://github.com/jer-k/oil/issues/4) |
+| [#6](https://github.com/jer-k/oil/issues/6) | Enforce application authorization and agent permissions | [#5](https://github.com/jer-k/oil/issues/5) |
+| [#7](https://github.com/jer-k/oil/issues/7) | Implement the first local Code Mode executor | [#4](https://github.com/jer-k/oil/issues/4), [#5](https://github.com/jer-k/oil/issues/5), [#6](https://github.com/jer-k/oil/issues/6) |
+| [#8](https://github.com/jer-k/oil/issues/8) | Adapt MCP servers to the Oil tool interface | [#5](https://github.com/jer-k/oil/issues/5), [#6](https://github.com/jer-k/oil/issues/6), [#7](https://github.com/jer-k/oil/issues/7) |
 
-## [03 · Recovery on a laptop](https://github.com/jer-k/oil/milestone/3)
+### [03 · Storage, local host and events](https://github.com/jer-k/oil/milestone/3)
 
-Reopen SQLite after process loss. Demonstrate what Oil can recover, what it must report as uncertain and how a retry wakes once with its budget intact.
+Rebuild runs from SQLite and classify interrupted tool calls. Give each agent one active owner on the local host and expose committed progress through Events and Watch.
 
-| Issue | Experiment | Builds on |
+[Design](decisions/event-recovery.md) · [Related questions](questions.md#storage)
+
+| Issue | Component | Builds on |
 | --- | --- | --- |
-| [#9](https://github.com/jer-k/oil/issues/9) | Rebuild a partially completed run from local SQLite | [#4](https://github.com/jer-k/oil/issues/4) |
-| [#10](https://github.com/jer-k/oil/issues/10) | Reproduce the lost grocery receipt and document retry safety | [#5](https://github.com/jer-k/oil/issues/5), [#9](https://github.com/jer-k/oil/issues/9) |
-| [#11](https://github.com/jer-k/oil/issues/11) | Route one thread to one active loop in the local host | [#9](https://github.com/jer-k/oil/issues/9) |
-| [#12](https://github.com/jer-k/oil/issues/12) | Enforce per-run budgets across attempts and restarts | [#9](https://github.com/jer-k/oil/issues/9) |
-| [#13](https://github.com/jer-k/oil/issues/13) | Retry eligible operations without repeating unsafe writes | [#10](https://github.com/jer-k/oil/issues/10), [#12](https://github.com/jer-k/oil/issues/12) |
-| [#14](https://github.com/jer-k/oil/issues/14) | Wake a saved retry after the laptop sleeps or the host crashes | [#11](https://github.com/jer-k/oil/issues/11), [#13](https://github.com/jer-k/oil/issues/13) |
+| [#9](https://github.com/jer-k/oil/issues/9) | Implement SQLite storage and event-based recovery | [#4](https://github.com/jer-k/oil/issues/4), [#5](https://github.com/jer-k/oil/issues/5) |
+| [#10](https://github.com/jer-k/oil/issues/10) | Implement tool outcome reconciliation and retry eligibility | [#5](https://github.com/jer-k/oil/issues/5), [#8](https://github.com/jer-k/oil/issues/8), [#9](https://github.com/jer-k/oil/issues/9) |
+| [#11](https://github.com/jer-k/oil/issues/11) | Build the local host and single-agent execution lifecycle | [#4](https://github.com/jer-k/oil/issues/4), [#9](https://github.com/jer-k/oil/issues/9), [#10](https://github.com/jer-k/oil/issues/10) |
+| [#20](https://github.com/jer-k/oil/issues/20) | Implement event subscriptions and the Watch API | [#9](https://github.com/jer-k/oil/issues/9), [#11](https://github.com/jer-k/oil/issues/11) |
 
-## [04 · Control a running agent](https://github.com/jer-k/oil/milestone/4)
+### [04 · Run control and resumption](https://github.com/jer-k/oil/milestone/4)
 
-Handle new messages, pauses, cancellation, approval, upgrades and reconnects within one thread. Demonstrate safe resumption and a visible reason when work cannot continue.
+Implement the controls that govern an active or suspended run. Reuse them during Code Mode recovery and in-place upgrades.
 
-| Issue | Experiment | Builds on |
+[Design](decisions/suspension-and-resumption.md) · [Related questions](questions.md#run-control)
+
+| Issue | Component | Builds on |
 | --- | --- | --- |
-| [#15](https://github.com/jer-k/oil/issues/15) | Keep steering and queued follow-ups distinct within a single thread | [#11](https://github.com/jer-k/oil/issues/11) |
-| [#16](https://github.com/jer-k/oil/issues/16) | Honor cancellation across a restart and account for late results | [#14](https://github.com/jer-k/oil/issues/14), [#15](https://github.com/jer-k/oil/issues/15) |
-| [#17](https://github.com/jer-k/oil/issues/17) | Resume a pending grocery approval against the exact proposal | [#6](https://github.com/jer-k/oil/issues/6), [#14](https://github.com/jer-k/oil/issues/14), [#16](https://github.com/jer-k/oil/issues/16) |
-| [#18](https://github.com/jer-k/oil/issues/18) | Recover a Code Mode program without repeating completed calls | [#7](https://github.com/jer-k/oil/issues/7), [#10](https://github.com/jer-k/oil/issues/10), [#17](https://github.com/jer-k/oil/issues/17) |
-| [#19](https://github.com/jer-k/oil/issues/19) | Upgrade in place and unblock compatible pending work | [#17](https://github.com/jer-k/oil/issues/17), [#18](https://github.com/jer-k/oil/issues/18) |
-| [#20](https://github.com/jer-k/oil/issues/20) | Observe committed events and reconnect Watch without changing execution | [#9](https://github.com/jer-k/oil/issues/9), [#15](https://github.com/jer-k/oil/issues/15), [#17](https://github.com/jer-k/oil/issues/17) |
+| [#12](https://github.com/jer-k/oil/issues/12) | Implement per-run execution limits and usage accounting | [#4](https://github.com/jer-k/oil/issues/4), [#5](https://github.com/jer-k/oil/issues/5), [#9](https://github.com/jer-k/oil/issues/9) |
+| [#13](https://github.com/jer-k/oil/issues/13) | Implement retry policies and attempt tracking | [#10](https://github.com/jer-k/oil/issues/10), [#12](https://github.com/jer-k/oil/issues/12) |
+| [#14](https://github.com/jer-k/oil/issues/14) | Implement durable waits, signals and host wakeups | [#11](https://github.com/jer-k/oil/issues/11), [#13](https://github.com/jer-k/oil/issues/13) |
+| [#15](https://github.com/jer-k/oil/issues/15) | Implement steering and queued follow-ups | [#4](https://github.com/jer-k/oil/issues/4), [#11](https://github.com/jer-k/oil/issues/11), [#14](https://github.com/jer-k/oil/issues/14) |
+| [#16](https://github.com/jer-k/oil/issues/16) | Implement cooperative, durable cancellation | [#12](https://github.com/jer-k/oil/issues/12), [#13](https://github.com/jer-k/oil/issues/13), [#14](https://github.com/jer-k/oil/issues/14), [#15](https://github.com/jer-k/oil/issues/15) |
+| [#17](https://github.com/jer-k/oil/issues/17) | Implement durable approval gates for tool calls | [#6](https://github.com/jer-k/oil/issues/6), [#14](https://github.com/jer-k/oil/issues/14), [#15](https://github.com/jer-k/oil/issues/15), [#16](https://github.com/jer-k/oil/issues/16) |
+| [#18](https://github.com/jer-k/oil/issues/18) | Implement Code Mode executor recovery | [#7](https://github.com/jer-k/oil/issues/7), [#10](https://github.com/jer-k/oil/issues/10), [#14](https://github.com/jer-k/oil/issues/14), [#17](https://github.com/jer-k/oil/issues/17) |
+| [#19](https://github.com/jer-k/oil/issues/19) | Support in-place upgrades and blocked work recovery | [#9](https://github.com/jer-k/oil/issues/9), [#11](https://github.com/jer-k/oil/issues/11), [#17](https://github.com/jer-k/oil/issues/17), [#18](https://github.com/jer-k/oil/issues/18) |
 
-## [05 · Repeatable evals and recordings](https://github.com/jer-k/oil/milestone/5)
+### [05 · Eval harness and exporters](https://github.com/jer-k/oil/milestone/5)
 
-Use public agent interfaces to isolate trials, inject observable faults and export a retained run. Distinguish recovery, replay and independent trials.
+Build oil.eval on public runtime interfaces. Add isolated trials, targeted fault injection, independent storage exporters and portable recordings.
 
-| Issue | Experiment | Builds on |
+[Design](decisions/eval-harness.md) · [Related questions](questions.md#proving-it-works)
+
+| Issue | Component | Builds on |
 | --- | --- | --- |
-| [#21](https://github.com/jer-k/oil/issues/21) | Run an isolated Blood eval through the public agent interface | [#4](https://github.com/jer-k/oil/issues/4), [#6](https://github.com/jer-k/oil/issues/6), [#9](https://github.com/jer-k/oil/issues/9) |
-| [#22](https://github.com/jer-k/oil/issues/22) | Inject faults at each dependency and prove they fired | [#8](https://github.com/jer-k/oil/issues/8), [#13](https://github.com/jer-k/oil/issues/13), [#21](https://github.com/jer-k/oil/issues/21) |
-| [#23](https://github.com/jer-k/oil/issues/23) | Prove one safe retry across an actual process restart | [#14](https://github.com/jer-k/oil/issues/14), [#18](https://github.com/jer-k/oil/issues/18), [#22](https://github.com/jer-k/oil/issues/22) |
-| [#24](https://github.com/jer-k/oil/issues/24) | Test independent exporters with an offline destination | [#9](https://github.com/jer-k/oil/issues/9), [#20](https://github.com/jer-k/oil/issues/20) |
-| [#25](https://github.com/jer-k/oil/issues/25) | Export a retained run and load it without the original database | [#21](https://github.com/jer-k/oil/issues/21), [#24](https://github.com/jer-k/oil/issues/24) |
-| [#26](https://github.com/jer-k/oil/issues/26) | Distinguish replay, continuation and fresh model trials | [#23](https://github.com/jer-k/oil/issues/23), [#25](https://github.com/jer-k/oil/issues/25) |
+| [#21](https://github.com/jer-k/oil/issues/21) | Build the Blood eval harness and isolated trial runner | [#3](https://github.com/jer-k/oil/issues/3), [#4](https://github.com/jer-k/oil/issues/4), [#6](https://github.com/jer-k/oil/issues/6), [#9](https://github.com/jer-k/oil/issues/9) |
+| [#22](https://github.com/jer-k/oil/issues/22) | Implement targeted fault injection for eval trials | [#8](https://github.com/jer-k/oil/issues/8), [#14](https://github.com/jer-k/oil/issues/14), [#18](https://github.com/jer-k/oil/issues/18), [#21](https://github.com/jer-k/oil/issues/21) |
+| [#24](https://github.com/jer-k/oil/issues/24) | Implement independent storage exporters | [#9](https://github.com/jer-k/oil/issues/9), [#20](https://github.com/jer-k/oil/issues/20) |
+| [#25](https://github.com/jer-k/oil/issues/25) | Implement portable eval recordings and replay | [#21](https://github.com/jer-k/oil/issues/21), [#24](https://github.com/jer-k/oil/issues/24) |
 
-## [06 · Live inference and tracing](https://github.com/jer-k/oil/milestone/6)
+### [06 · OpenAI integration and tracing](https://github.com/jer-k/oil/milestone/6)
 
-Keep OpenAI replaceable. Explore personal ChatGPT plan access locally, compare it with the scripted path and inspect a trace across a restart. Keep offline development independent of account access.
+Add the first live model provider, local plan authentication and optional OpenTelemetry tracing. Keep the offline test suite independent of live credentials.
 
-| Issue | Experiment | Builds on |
+[Design](decisions/model-provider.md) · [Related questions](questions.md#building-the-first-model-and-tool-loop)
+
+| Issue | Component | Builds on |
 | --- | --- | --- |
-| [#27](https://github.com/jer-k/oil/issues/27) | Adapt OpenAI one response at a time behind the model interface | [#4](https://github.com/jer-k/oil/issues/4), [#7](https://github.com/jer-k/oil/issues/7) |
-| [#28](https://github.com/jer-k/oil/issues/28) | Verify local ChatGPT plan access without API-key fallback | [#27](https://github.com/jer-k/oil/issues/27) |
-| [#29](https://github.com/jer-k/oil/issues/29) | Exercise the live soccer lookup through local Code Mode and MCP | [#8](https://github.com/jer-k/oil/issues/8), [#21](https://github.com/jer-k/oil/issues/21), [#28](https://github.com/jer-k/oil/issues/28) |
-| [#30](https://github.com/jer-k/oil/issues/30) | Trace a run across retries and durable waits with OpenTelemetry | [#20](https://github.com/jer-k/oil/issues/20), [#23](https://github.com/jer-k/oil/issues/23), [#27](https://github.com/jer-k/oil/issues/27) |
+| [#27](https://github.com/jer-k/oil/issues/27) | Implement the OpenAI model provider | [#3](https://github.com/jer-k/oil/issues/3), [#4](https://github.com/jer-k/oil/issues/4), [#7](https://github.com/jer-k/oil/issues/7) |
+| [#28](https://github.com/jer-k/oil/issues/28) | Add local ChatGPT plan authentication to the OpenAI provider | [#8](https://github.com/jer-k/oil/issues/8), [#27](https://github.com/jer-k/oil/issues/27) |
+| [#30](https://github.com/jer-k/oil/issues/30) | Add OpenTelemetry tracing for agent execution | [#20](https://github.com/jer-k/oil/issues/20), [#22](https://github.com/jer-k/oil/issues/22), [#27](https://github.com/jer-k/oil/issues/27) |
 
-## [07 · Context and memory experiments](https://github.com/jer-k/oil/milestone/7)
+### [07 · Context and memory](https://github.com/jer-k/oil/milestone/7)
 
-Use the working loop and evals to investigate visibility, context limits, compaction and optional long-term memory. Choose policies from measurements.
+Build request assembly, compaction and optional long-term memory against the running agent. Use evals to choose the policies left open in the design notes.
 
-| Issue | Experiment | Builds on |
+[Design](decisions/run-history.md) · [Related questions](questions.md#context-and-compaction)
+
+| Issue | Component | Builds on |
 | --- | --- | --- |
-| [#31](https://github.com/jer-k/oil/issues/31) | Inspect and filter the context for each model request | [#6](https://github.com/jer-k/oil/issues/6), [#21](https://github.com/jer-k/oil/issues/21) |
-| [#32](https://github.com/jer-k/oil/issues/32) | Fit large tool results into the model window | [#31](https://github.com/jer-k/oil/issues/31) |
-| [#33](https://github.com/jer-k/oil/issues/33) | Compare compaction strategies and recover the exact context after restart | [#25](https://github.com/jer-k/oil/issues/25), [#31](https://github.com/jer-k/oil/issues/31), [#32](https://github.com/jer-k/oil/issues/32) |
-| [#34](https://github.com/jer-k/oil/issues/34) | Explore optional long-term memory with a household preference | [#31](https://github.com/jer-k/oil/issues/31), [#33](https://github.com/jer-k/oil/issues/33) |
+| [#31](https://github.com/jer-k/oil/issues/31) | Implement model context assembly and request budgeting | [#4](https://github.com/jer-k/oil/issues/4), [#6](https://github.com/jer-k/oil/issues/6), [#21](https://github.com/jer-k/oil/issues/21) |
+| [#33](https://github.com/jer-k/oil/issues/33) | Implement recoverable conversation compaction | [#9](https://github.com/jer-k/oil/issues/9), [#25](https://github.com/jer-k/oil/issues/25), [#31](https://github.com/jer-k/oil/issues/31) |
+| [#34](https://github.com/jer-k/oil/issues/34) | Add optional long-term memory to context assembly | [#31](https://github.com/jer-k/oil/issues/31), [#33](https://github.com/jer-k/oil/issues/33) |
 
-## [08 · A long-lived Fridgedoor agent](https://github.com/jer-k/oil/milestone/8)
+### [08 · Scheduling and Fridgedoor](https://github.com/jer-k/oil/milestone/8)
 
-Exercise one household thread with interruptions, weekly work and approvals. Demonstrate the complete scenario locally with synthetic data and keep household rules outside Oil.
+Add recurring work to the long-lived agent. Assemble the local reference application through public Oil APIs and keep household policy in Fridgedoor.
 
-| Issue | Experiment | Builds on |
+[Design](decisions/agent-lifetimes.md) · [Related questions](questions.md#living-with-a-household-over-time)
+
+| Issue | Component | Builds on |
 | --- | --- | --- |
-| [#35](https://github.com/jer-k/oil/issues/35) | Test a chore interruption while groceries await approval | [#15](https://github.com/jer-k/oil/issues/15), [#16](https://github.com/jer-k/oil/issues/16), [#17](https://github.com/jer-k/oil/issues/17), [#20](https://github.com/jer-k/oil/issues/20) |
-| [#36](https://github.com/jer-k/oil/issues/36) | Start weekly dinner runs from a standing instruction | [#14](https://github.com/jer-k/oil/issues/14), [#17](https://github.com/jer-k/oil/issues/17), [#19](https://github.com/jer-k/oil/issues/19), [#35](https://github.com/jer-k/oil/issues/35) |
-| [#37](https://github.com/jer-k/oil/issues/37) | Demonstrate a complete Fridgedoor week against a synthetic household | [#8](https://github.com/jer-k/oil/issues/8), [#23](https://github.com/jer-k/oil/issues/23), [#31](https://github.com/jer-k/oil/issues/31), [#35](https://github.com/jer-k/oil/issues/35), [#36](https://github.com/jer-k/oil/issues/36) |
+| [#36](https://github.com/jer-k/oil/issues/36) | Implement recurring schedules for long-lived agents | [#11](https://github.com/jer-k/oil/issues/11), [#14](https://github.com/jer-k/oil/issues/14), [#16](https://github.com/jer-k/oil/issues/16), [#19](https://github.com/jer-k/oil/issues/19) |
+| [#37](https://github.com/jer-k/oil/issues/37) | Assemble the local Fridgedoor reference agent | [#8](https://github.com/jer-k/oil/issues/8), [#17](https://github.com/jer-k/oil/issues/17), [#21](https://github.com/jer-k/oil/issues/21), [#31](https://github.com/jer-k/oil/issues/31), [#36](https://github.com/jer-k/oil/issues/36) |
 
-## [09 · Follow-up research and operations](https://github.com/jer-k/oil/milestone/9)
+### [09 · Deferred design work](https://github.com/jer-k/oil/milestone/9)
 
-Investigate automation reuse, data lifecycle and a possible Cloudflare host independently. Record feasibility and tradeoffs before committing to new features or deployment.
+Document open choices for reusable programs, data lifecycle and a possible Cloudflare host. Each ticket asks for a design decision before any feature or deployment commitment.
 
-| Issue | Experiment | Builds on |
+[Design](decisions/local-host.md) · [Related questions](questions.md#deployment-and-maintenance)
+
+| Issue | Design task | Builds on |
 | --- | --- | --- |
-| [#38](https://github.com/jer-k/oil/issues/38) | Investigate when a successful Code Mode program can become an automation | [#18](https://github.com/jer-k/oil/issues/18), [#26](https://github.com/jer-k/oil/issues/26), [#36](https://github.com/jer-k/oil/issues/36) |
-| [#39](https://github.com/jer-k/oil/issues/39) | Check retention, inspection and restore against an uncertain write | [#10](https://github.com/jer-k/oil/issues/10), [#19](https://github.com/jer-k/oil/issues/19), [#25](https://github.com/jer-k/oil/issues/25) |
-| [#40](https://github.com/jer-k/oil/issues/40) | Assess a Cloudflare Durable Object host against the local baseline | [#11](https://github.com/jer-k/oil/issues/11), [#14](https://github.com/jer-k/oil/issues/14), [#18](https://github.com/jer-k/oil/issues/18) |
+| [#38](https://github.com/jer-k/oil/issues/38) | Design a lifecycle for reusable Code Mode automations | [#18](https://github.com/jer-k/oil/issues/18), [#25](https://github.com/jer-k/oil/issues/25), [#36](https://github.com/jer-k/oil/issues/36) |
+| [#39](https://github.com/jer-k/oil/issues/39) | Define retention, inspection and restore semantics | [#9](https://github.com/jer-k/oil/issues/9), [#10](https://github.com/jer-k/oil/issues/10), [#19](https://github.com/jer-k/oil/issues/19), [#25](https://github.com/jer-k/oil/issues/25) |
+| [#40](https://github.com/jer-k/oil/issues/40) | Assess a Cloudflare Durable Object host for Oil | [#11](https://github.com/jer-k/oil/issues/11), [#14](https://github.com/jer-k/oil/issues/14), [#18](https://github.com/jer-k/oil/issues/18) |
+
+## Where the earlier scenarios went
+
+Each case now lives with the component responsible for the behavior. The earlier tickets remain available for their discussion history.
+
+- [#23](https://github.com/jer-k/oil/issues/23) → [#14](https://github.com/jer-k/oil/issues/14) and [#22](https://github.com/jer-k/oil/issues/22). The restart test belongs with the wakeup implementation and the eval fault driver.
+- [#26](https://github.com/jer-k/oil/issues/26) → [#21](https://github.com/jer-k/oil/issues/21) and [#25](https://github.com/jer-k/oil/issues/25). Independent trials belong to the eval runner. Recorded replay and continuation belong to the file loader.
+- [#29](https://github.com/jer-k/oil/issues/29) → [#28](https://github.com/jer-k/oil/issues/28). The live tool round trip is part of provider authentication verification.
+- [#32](https://github.com/jer-k/oil/issues/32) → [#31](https://github.com/jer-k/oil/issues/31). Window budgeting is part of assembling a model request.
+- [#35](https://github.com/jer-k/oil/issues/35) → [#15](https://github.com/jer-k/oil/issues/15) and [#17](https://github.com/jer-k/oil/issues/17). Interleaved messages and approval routing are covered by run control and approval gates.

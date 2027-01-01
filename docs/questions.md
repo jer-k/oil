@@ -4,16 +4,15 @@ We're working [from the bottom up](decisions.md#d05--work-from-the-bottom-up), s
 
 ## Before the first experiment
 
-The [implementation roadmap](roadmap.md) groups these questions into GitHub issues. The first milestone proposes a local workspace, an in-memory store, a direct answer and one scripted lookup. Confirm the scope of one experiment at a time. Later questions can wait until working code helps distinguish the alternatives.
+The [implementation roadmap](roadmap.md) maps the architecture to GitHub issues. The [workspace setup](explorations/blood-workspace.md) establishes the toolchain. The next components are the [in-memory store](https://github.com/jer-k/oil/issues/2), [model provider and faux model](https://github.com/jer-k/oil/issues/3) and [inner loop](https://github.com/jer-k/oil/issues/4).
 
-**Suggested starting point.** Can the [agent loop](decisions/agent-loop.md#what-remains-open) complete a conversation offline with an [in-memory primary store](decisions/built-in-durability.md), a [faux model](decisions/faux-model.md) and a test double for the [Code Mode executor](decisions/code-mode-executor.md)?
+Use these checks as the first offline integration tests.
 
+- Before invoking the provider, commit the request intent. Capture the outcome afterward. A failed intent commit must prevent invocation.
 - A direct answer ends the run after one model call. The executor never runs.
-- For a soccer lookup, the faux model submits a program. The executor double returns a fixture for that program. The second model request contains the original Code Mode call and exactly one matching result. The model answers and the loop stops.
+- For a soccer lookup, the faux model submits a program. The executor double returns a fixture for that program. The second model request contains the original question, the program request and exactly one matching result. The model answers and the loop stops.
 
-For each model call, have the faux model check that its request intent is already committed when it receives the request. Verify the recorded outcome afterward. This checks how Oil advances the conversation and orders its writes. It leaves actual script execution and crash recovery untested. The [lost receipt](explorations/lost-receipt.md) follows in [issue #10](https://github.com/jer-k/oil/issues/10) once we can observe both local history and external effects.
-
-For the loop experiment, try calling injected Blood services directly ([Q41](#building-the-first-model-and-tool-loop)). Revisit that choice when testing where to persist progress. Choose the toolchain during setup and let the test inform the first interfaces. Use [native Blood dependency injection](decisions/agent-composition.md) to assemble the test.
+Try calling injected Blood services directly ([Q41](#building-the-first-model-and-tool-loop)). Keep the executor replaceable and use the same [recording path](decisions/built-in-durability.md) as the persistent runtime. These tests leave actual script execution and crash recovery to later components. Use the [lost receipt](explorations/lost-receipt.md) to verify [tool recovery](https://github.com/jer-k/oil/issues/10).
 
 ## Durable execution decisions
 

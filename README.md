@@ -12,7 +12,7 @@ Fridgedoor's household assistant is our first application. Imagine it proposes a
 
 ## Where to start
 
-Use the [Blood workspace setup](docs/explorations/blood-workspace.md) to check the workspace offline and reproduce the native package experiment. The [implementation roadmap](docs/roadmap.md) leads from that experiment to an offline agent loop with a faux model, an in-memory store and a Code Mode executor double. The [GitHub milestones](https://github.com/jer-k/oil/milestones) track progress.
+Use the [Blood workspace setup](docs/explorations/blood-workspace.md) to check the workspace offline and reproduce the native package experiment. Follow the [implementation roadmap](docs/roadmap.md) through the [in-memory store](https://github.com/jer-k/oil/issues/2), [model provider and faux model](https://github.com/jer-k/oil/issues/3) and [inner agent loop](https://github.com/jer-k/oil/issues/4). The [GitHub milestones](https://github.com/jer-k/oil/milestones) track progress.
 
 ## A recovery question
 
@@ -31,7 +31,7 @@ The first Blood workspace experiment runs locally. We’ll build and test the ag
 - [Scenarios to revisit](docs/scenarios/README.md) collect conversations and failure cases for comparing designs later.
 - [Open questions](docs/questions.md) group the decisions by when we need them.
 - [Decision log](docs/decisions.md) records the direction we've agreed on and why.
-- [The lost receipt](docs/explorations/lost-receipt.md) frames the recovery experiment in [issue #10](https://github.com/jer-k/oil/issues/10).
+- [The lost receipt](docs/explorations/lost-receipt.md) illustrates the tool recovery rules in [issue #10](https://github.com/jer-k/oil/issues/10).
 - [Composing an agent](docs/explorations/composable-agents.md) looks at Cloudflare Agents and how its capabilities could fit Blood.
 - [Storage](docs/decisions/storage.md) covers multiple destinations and links to the [restart example](docs/explorations/storage.md).
 - [Context and compaction](docs/questions.md#context-and-compaction) lists the open questions and links to the [comparison plan](docs/explorations/context.md#research-to-pick-up-later).

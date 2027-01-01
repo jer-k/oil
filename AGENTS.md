@@ -31,7 +31,7 @@ Jeremy is learning how durable agents work by building a framework in Blood. Fri
 - The [runtime comparison](docs/explorations/agent-concurrency.md) is a source review. [D30](docs/decisions/agent-concurrency.md) settles one actor per agent with host-enforced exclusive access.
 - [D31](docs/decisions/code-mode.md) makes Code Mode the only path to tools. [D32](docs/decisions/code-mode-executor.md) makes the executor a replaceable Blood dependency. Lua, BloodJS and Cloudflare Dynamic Workers are untested candidates. [D33](docs/decisions/executor-recovery.md) sets shared recovery guarantees. Defer mechanisms until implementation.
 - The [host comparison](docs/explorations/host-responsibilities.md) is a source review. No local restart test has run.
-- Jeremy deferred [automations](docs/explorations/automations.md). The roadmap suggests a sequence. Work on the selected issue and stop at its stated outcome.
+- Jeremy deferred [automations](docs/explorations/automations.md). The roadmap lists implementation dependencies. Follow its build order even when the GitHub numbers differ. Use scenarios to test the assigned component and keep its public interface independent of Fridgedoor.
 
 ## How to continue
 
