@@ -4,14 +4,14 @@ We're working [from the bottom up](decisions.md#d05--work-from-the-bottom-up), s
 
 ## Before the first experiment
 
-Agree on one behavior to demonstrate and the test that will tell us when to stop. The backlog below covers the whole project. No experiment has been selected yet.
+The [implementation roadmap](roadmap.md) groups these questions into GitHub issues. The first milestone proposes a local workspace, an in-memory store, a direct answer and one scripted lookup. Confirm the scope of one experiment at a time. Later questions can wait until working code helps distinguish the alternatives.
 
 **Suggested starting point.** Can the [agent loop](decisions/agent-loop.md#what-remains-open) complete a conversation offline with an [in-memory primary store](decisions/built-in-durability.md), a [faux model](decisions/faux-model.md) and a test double for the [Code Mode executor](decisions/code-mode-executor.md)?
 
 - A direct answer ends the run after one model call. The executor never runs.
 - For a soccer lookup, the faux model submits a program. The executor double returns a fixture for that program. The second model request contains the original Code Mode call and exactly one matching result. The model answers and the loop stops.
 
-For each model call, have the faux model check that its request intent is already committed when it receives the request. Verify the recorded outcome afterward. This checks how Oil advances the conversation and orders its writes. It leaves actual script execution and crash recovery untested. The [lost receipt](explorations/lost-receipt.md) is a separate candidate if we want to learn about uncertain writes first.
+For each model call, have the faux model check that its request intent is already committed when it receives the request. Verify the recorded outcome afterward. This checks how Oil advances the conversation and orders its writes. It leaves actual script execution and crash recovery untested. The [lost receipt](explorations/lost-receipt.md) follows in [issue #10](https://github.com/jer-k/oil/issues/10) once we can observe both local history and external effects.
 
 For the loop experiment, try calling injected Blood services directly ([Q41](#building-the-first-model-and-tool-loop)). Revisit that choice when testing where to persist progress. Choose the toolchain during setup and let the test inform the first interfaces. Use [native Blood dependency injection](decisions/agent-composition.md) to assemble the test.
 

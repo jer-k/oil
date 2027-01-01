@@ -10,6 +10,10 @@ Oil pairs [one agent with one thread](docs/decisions/agent-lifetimes.md). A conv
 
 Fridgedoor's household assistant is our first application. Imagine it proposes a week of dinners on Sunday. A parent approves the plan on Tuesday, after a deployment. What must the agent remember to add the right groceries exactly once?
 
+## Where to start
+
+Follow the [implementation roadmap](docs/roadmap.md) from [issue #1](https://github.com/jer-k/oil/issues/1). The first milestone is an offline agent loop with a faux model, an in-memory store and a Code Mode executor double. The [GitHub milestones](https://github.com/jer-k/oil/milestones) track progress.
+
 ## A recovery question
 
 An agent adds milk to the grocery list and crashes before it can record that the write succeeded. How can it pick up where it left off without adding milk twice?
@@ -27,7 +31,7 @@ Oil is in the discussion stage. We’ll build and test on a laptop with a [local
 - [Scenarios to revisit](docs/scenarios/README.md) collect conversations and failure cases for comparing designs later.
 - [Open questions](docs/questions.md) group the decisions by when we need them.
 - [Decision log](docs/decisions.md) records the direction we've agreed on and why.
-- [First proposed experiment](docs/explorations/lost-receipt.md) looks at the missing grocery receipt.
+- [The lost receipt](docs/explorations/lost-receipt.md) frames the recovery experiment in [issue #10](https://github.com/jer-k/oil/issues/10).
 - [Composing an agent](docs/explorations/composable-agents.md) looks at Cloudflare Agents and how its capabilities could fit Blood.
 - [Storage](docs/decisions/storage.md) covers multiple destinations and links to the [restart example](docs/explorations/storage.md).
 - [Context and compaction](docs/questions.md#context-and-compaction) lists the open questions and links to the [comparison plan](docs/explorations/context.md#research-to-pick-up-later).

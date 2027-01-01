@@ -14,7 +14,7 @@ We can study existing runtimes and reuse libraries. Which pieces are worth imple
 
 **Agreed.** Oil is the framework. Fridgedoor gives it real tasks, long pauses, several people with different permissions, and writes that can go wrong. Household concepts belong in that application. Before adding a general abstraction to Oil, identify the problem it solves there.
 
-Blood's services and layers give us a way to vary dependencies in tests and live runs. We'll investigate where that helps with recovery. We haven't chosen a storage engine, execution model or deployment target.
+Blood's services and layers give us a way to vary dependencies in tests and live runs. We'll investigate where that helps with recovery. Later decisions cover [event recovery](decisions/event-recovery.md) and the [first local host with SQLite](decisions/local-host.md).
 
 ## D03 · Keep the initial exploration Blood-native
 
