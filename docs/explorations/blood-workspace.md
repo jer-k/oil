@@ -2,7 +2,7 @@
 
 Experiment on 2027-01-01 · [Issue #1](https://github.com/jer-k/oil/issues/1) · [Q13](../questions.md#building-the-first-model-and-tool-loop) · [D20](../decisions/eval-package.md)
 
-The workspace has two local packages. `oil.eval` declares a dependency on `oil.agent`. Each package contains a namespace declaration, and the checkout has no tests yet. The experiment adds a public symbol and a native eval test to a disposable copy. We expect the test to pass and a separate consumer to build and exit successfully with only the agent package available.
+The workspace has two local packages. `oil.eval` declares a dependency on `oil.agent`. At the [issue #1 merge](https://github.com/jer-k/oil/commit/9bc0b76dcd21584d4d3b2b368c3b22ed6474150b), both packages contained only a namespace declaration. The original experiment added a public symbol and a native eval test to a disposable copy. We expected the test to pass and a separate consumer to build and exit successfully with only the agent package available.
 
 ## Setup
 
@@ -25,17 +25,17 @@ Expect `blood 0.0.30 (#b47e811c, store vintage #0a10e4f8)` and `clang version 22
 
 ## Check the workspace offline
 
-From the root of an Oil checkout, check both packages and run lint.
+From the root of the current Oil checkout, run the native tests, check both packages and run lint.
 
 ```sh
-BLOOD_OFFLINE=1 blood check && BLOOD_OFFLINE=1 blood lint
+BLOOD_OFFLINE=1 BLOOD_TEST_CC=clang blood test --engine native &&
+    BLOOD_OFFLINE=1 blood check &&
+    BLOOD_OFFLINE=1 blood lint
 ```
-
-The package check passed and lint reported zero findings on the namespace-only checkout.
 
 ## Reproduce the native package experiment
 
-From a clean checkout, copy the workspace and both packages into a temporary directory. Add a public symbol and its test there, then replace the eval package with a small executable that calls the same symbol. Both stages use fresh caches and run in a separate Linux network namespace with only loopback. This requires `unshare` and enabled unprivileged user namespaces.
+From the repository root, extract the workspace and both packages from the issue #1 merge into a temporary directory. Add a public symbol and its test there, then replace the eval package with a small executable that calls the same symbol. Both stages use fresh caches and run in a separate Linux network namespace with only loopback. This requires `unshare` and enabled unprivileged user namespaces.
 
 ```sh
 (
@@ -43,7 +43,7 @@ From a clean checkout, copy the workspace and both packages into a temporary dir
     scratch=$(mktemp -d)
     trap 'rm -rf "$scratch"' EXIT
     mkdir "$scratch/workspace"
-    cp -R workspace.blood agent eval "$scratch/workspace/"
+    git archive 9bc0b76 workspace.blood agent eval | tar -x -C "$scratch/workspace"
     cd "$scratch/workspace"
     unshare -Urn env BLOOD_OFFLINE=1 BLOOD_TEST_CC=clang \
         BLOOD_NO_VERDICT_CACHE=1 BLOOD_TEST_PROFILE=1 sh -eu -s "$scratch" <<'SH'
@@ -94,7 +94,7 @@ SH
 )
 ```
 
-The namespace showed only `lo`. The first graph showed that `oil.eval` depends on `oil.agent`, which has zero dependencies. Blood compiled native test objects and reported `picked=1 executed=1 passed=1 failed=0`. The second graph listed only the consumer and `oil.agent`. Blood built `consumer.main` as a native executable, which exited with status 0. Blood resolved both graphs directly from the workspace without a lockfile or fetched packages.
+In the issue #1 experiment, the namespace showed only `lo`. The first graph showed that `oil.eval` depends on `oil.agent`, which had zero dependencies. Blood compiled native test objects and reported `picked=1 executed=1 passed=1 failed=0`. The second graph listed only the consumer and `oil.agent`. Blood built `consumer.main` as a native executable, which exited with status 0. Blood resolved both graphs directly from the workspace without a lockfile or fetched packages. The check and lint also passed on the namespace-only checkout.
 
 ## Limits and next question
 

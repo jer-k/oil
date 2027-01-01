@@ -10,7 +10,8 @@ pub service FauxModel {
 }
 
 /// Each installation consumes its own script in request order, one entry per call.
-pub layer Model.Faux(move script: Vec<Result<ModelResponse, ModelError>>): Model, FauxModel {
+/// Script errors supply provider messages. Only a call past the script produces exhaustion.
+pub layer Model.Faux(move script: Vec<Result<ModelResponse, str>>): Model, FauxModel {
     let received: std.sync.Mutex<Vec<Vec<ModelMessage>>> = std.sync.Mutex.new<Vec<Vec<ModelMessage>>>([])
 
     fn infer(messages: [ModelMessage]) -> ModelResponse fails { ModelError } {
@@ -24,7 +25,7 @@ pub layer Model.Faux(move script: Vec<Result<ModelResponse, ModelError>>): Model
         }
         match move outcome {
             .Ok(response) => response,
-            .Err(error) => fail error,
+            .Err(message) => fail .Provider(message),
         }
     }
 
