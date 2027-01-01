@@ -98,7 +98,7 @@ The namespace showed only `lo`. The first graph showed that `oil.eval` depends o
 
 ## Limits and next question
 
-The experiment covers package resolution, public visibility, native testing and a native consumer build on one platform. [Issue #2](https://github.com/jer-k/oil/issues/2) asks which request intent and outcome the runtime needs to commit around one model call in memory.
+The experiment covers package resolution, public visibility, native testing and a native consumer build on one platform. [Issue #3](https://github.com/jer-k/oil/issues/3) introduces the model provider and faux model. [Issue #4](https://github.com/jer-k/oil/issues/4) adds recording when the loop invokes that provider.
 
 ## What we explored
 

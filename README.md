@@ -12,7 +12,7 @@ Fridgedoor's household assistant is our first application. Imagine it proposes a
 
 ## Where to start
 
-Use the [Blood workspace setup](docs/explorations/blood-workspace.md) to check the workspace offline and reproduce the native package experiment. Follow the [implementation roadmap](docs/roadmap.md) through the [in-memory store](https://github.com/jer-k/oil/issues/2), [model provider and faux model](https://github.com/jer-k/oil/issues/3) and [inner agent loop](https://github.com/jer-k/oil/issues/4). The [GitHub milestones](https://github.com/jer-k/oil/milestones) track progress.
+Use the [Blood workspace setup](docs/explorations/blood-workspace.md) to check the workspace offline and reproduce the native package experiment. Follow the [implementation roadmap](docs/roadmap.md) from the [model provider and faux model](https://github.com/jer-k/oil/issues/3) to the [inner agent loop and in-memory store](https://github.com/jer-k/oil/issues/4). The [GitHub milestones](https://github.com/jer-k/oil/milestones) track progress.
 
 ## A recovery question
 

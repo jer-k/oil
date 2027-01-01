@@ -10,7 +10,7 @@ The [architecture](architecture.md) shows how Oil fits together. This roadmap gi
 
 ## How the inner loop fits together
 
-The [workspace](explorations/blood-workspace.md) separates the runtime from the eval harness. The [in-memory store](https://github.com/jer-k/oil/issues/2) records a model attempt. The [provider interface and faux model](https://github.com/jer-k/oil/issues/3) perform a single inference using that store. The [inner loop](https://github.com/jer-k/oil/issues/4) owns the conversation, decides when to request another inference and hands programs to a replaceable executor.
+The [workspace](explorations/blood-workspace.md) separates the runtime from the eval harness. The [provider interface and faux model](https://github.com/jer-k/oil/issues/3) support a single inference without a store. The [inner loop](https://github.com/jer-k/oil/issues/4) manages the conversation, invokes the provider and executor, and records each attempt through an in-memory primary store.
 
 The first milestone uses an executor double. The next milestone implements actual nested calls, permissions, the sandbox and MCP. This lets the loop tests run without credentials, a database or a script engine. Later integrations can reuse the same tests.
 
@@ -18,16 +18,15 @@ The first milestone uses an executor double. The next milestone implements actua
 
 ### [01 · Inner agent loop](https://github.com/jer-k/oil/milestone/1)
 
-Build the offline core of oil.agent in dependency order. Start with the Blood workspace, in-memory execution records and model provider. Integrate them in a loop with an injected Code Mode executor double.
+Set up the Blood workspace, define the model provider and implement the faux model. Then build the inner agent loop with an in-memory primary store and a Code Mode executor double.
 
 [Design](decisions/agent-loop.md) · [Related questions](questions.md#building-the-first-model-and-tool-loop)
 
 | Issue | Component | Builds on |
 | --- | --- | --- |
 | [#1](https://github.com/jer-k/oil/issues/1) | Set up a reproducible local Blood workspace | Start here |
-| [#2](https://github.com/jer-k/oil/issues/2) | Implement the in-memory primary store for a model step | [#1](https://github.com/jer-k/oil/issues/1) |
-| [#3](https://github.com/jer-k/oil/issues/3) | Define the model provider interface and implement the faux model | [#2](https://github.com/jer-k/oil/issues/2) |
-| [#4](https://github.com/jer-k/oil/issues/4) | Build the inner agent loop | [#2](https://github.com/jer-k/oil/issues/2), [#3](https://github.com/jer-k/oil/issues/3) |
+| [#3](https://github.com/jer-k/oil/issues/3) | Define the model provider interface and implement the faux model | [#1](https://github.com/jer-k/oil/issues/1) |
+| [#4](https://github.com/jer-k/oil/issues/4) | Build the inner agent loop | [#3](https://github.com/jer-k/oil/issues/3) |
 
 ### [02 · Code Mode, tools and permissions](https://github.com/jer-k/oil/milestone/2)
 

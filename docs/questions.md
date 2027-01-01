@@ -4,7 +4,7 @@ We're working [from the bottom up](decisions.md#d05--work-from-the-bottom-up), s
 
 ## Before the first experiment
 
-The [implementation roadmap](roadmap.md) maps the architecture to GitHub issues. The [workspace setup](explorations/blood-workspace.md) establishes the toolchain. The next components are the [in-memory store](https://github.com/jer-k/oil/issues/2), [model provider and faux model](https://github.com/jer-k/oil/issues/3) and [inner loop](https://github.com/jer-k/oil/issues/4).
+The [implementation roadmap](roadmap.md) maps the architecture to GitHub issues. The [workspace setup](explorations/blood-workspace.md) establishes the toolchain. Build the [model provider and faux model](https://github.com/jer-k/oil/issues/3) independently of storage. The [inner loop](https://github.com/jer-k/oil/issues/4) introduces the primary store interface and its in-memory implementation.
 
 Use these checks as the first offline integration tests.
 
