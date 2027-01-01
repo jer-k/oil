@@ -12,7 +12,7 @@ Fridgedoor's household assistant is our first application. Imagine it proposes a
 
 ## Where to start
 
-Use the [Blood workspace setup](docs/explorations/blood-workspace.md) to run the native smoke test. The [implementation roadmap](docs/roadmap.md) leads from that test to an offline agent loop with a faux model, an in-memory store and a Code Mode executor double. The [GitHub milestones](https://github.com/jer-k/oil/milestones) track progress.
+Use the [Blood workspace setup](docs/explorations/blood-workspace.md) to check the workspace offline and reproduce the native package experiment. The [implementation roadmap](docs/roadmap.md) leads from that experiment to an offline agent loop with a faux model, an in-memory store and a Code Mode executor double. The [GitHub milestones](https://github.com/jer-k/oil/milestones) track progress.
 
 ## A recovery question
 

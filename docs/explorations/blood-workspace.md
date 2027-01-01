@@ -2,7 +2,7 @@
 
 Experiment on 2027-01-01 · [Issue #1](https://github.com/jer-k/oil/issues/1) · [Q13](../questions.md#building-the-first-model-and-tool-loop) · [D20](../decisions/eval-package.md)
 
-The workspace has two local packages. `oil.eval` declares a dependency on `oil.agent` and its one native test calls `oil.agent.workspace_probe()`. We expect the test to read the string `"oil.agent"` and a separate consumer to build and exit successfully with only the agent package available. The probe is temporary and leaves Oil’s runtime API open.
+The workspace has two local packages. `oil.eval` declares a dependency on `oil.agent`. Each package contains a namespace declaration, and the checkout has no tests yet. The experiment adds a public symbol and a native eval test to a disposable copy. We expect the test to pass and a separate consumer to build and exit successfully with only the agent package available.
 
 ## Setup
 
@@ -23,31 +23,19 @@ oil_toolchain=$(mktemp -d) && (
 
 Expect `blood 0.0.30 (#b47e811c, store vintage #0a10e4f8)` and `clang version 22.1.8`.
 
-## Native test from a clean checkout
+## Check the workspace offline
 
-From the root of a clean Oil checkout, the repeatable test command is `BLOOD_OFFLINE=1 blood test --engine native`. The Linux verification below uses a fresh cache, disables cached test verdicts and runs in a separate network namespace with only loopback. It requires `unshare` and enabled unprivileged user namespaces.
+From the root of an Oil checkout, check both packages and run lint.
 
 ```sh
-(
-    set -eu
-    scratch=$(mktemp -d)
-    trap 'rm -rf "$scratch"' EXIT
-    unshare -Urn env XDG_CACHE_HOME="$scratch" BLOOD_OFFLINE=1 \
-        BLOOD_TEST_CC=clang BLOOD_NO_VERDICT_CACHE=1 BLOOD_TEST_PROFILE=1 sh -eu <<'SH'
-cat /proc/net/dev
-blood pkg graph
-blood test --engine native
-blood check
-blood lint
-SH
-)
+BLOOD_OFFLINE=1 blood check && BLOOD_OFFLINE=1 blood lint
 ```
 
-The namespace showed only `lo`. The graph showed `oil.agent` with zero dependencies and `oil.eval` with one local dependency, `oil.agent`. Blood compiled native test objects and reported `picked=1 executed=1 passed=1 failed=0`. The workspace check passed and lint reported zero findings. The packages resolved directly from the workspace, without a lockfile or fetched packages.
+The package check passed and lint reported zero findings on the namespace-only checkout.
 
-## Build with the agent package alone
+## Reproduce the native package experiment
 
-From the same checkout, copy the committed `agent/` directory into a temporary workspace and add a small Blood executable. This exercises native compilation and linking with the same public symbol the eval test uses.
+From a clean checkout, copy the workspace and both packages into a temporary directory. Add a public symbol and its test there, then replace the eval package with a small executable that calls the same symbol. Both stages use fresh caches and run in a separate Linux network namespace with only loopback. This requires `unshare` and enabled unprivileged user namespaces.
 
 ```sh
 (
@@ -55,29 +43,50 @@ From the same checkout, copy the committed `agent/` directory into a temporary w
     scratch=$(mktemp -d)
     trap 'rm -rf "$scratch"' EXIT
     mkdir "$scratch/workspace"
-    git archive HEAD agent | tar -xf - -C "$scratch/workspace"
+    cp -R workspace.blood agent eval "$scratch/workspace/"
     cd "$scratch/workspace"
-    mkdir consumer
-    cat > workspace.blood <<'BLOOD'
+    unshare -Urn env BLOOD_OFFLINE=1 BLOOD_TEST_CC=clang \
+        BLOOD_NO_VERDICT_CACHE=1 BLOOD_TEST_PROFILE=1 sh -eu -s "$scratch" <<'SH'
+export XDG_CACHE_HOME="$1/test-cache"
+cat /proc/net/dev
+cat >> agent/lib.blood <<'BLOOD'
+
+pub fn workspace_probe() -> str {
+    "oil.agent"
+}
+BLOOD
+cat > eval/workspace_tests.blood <<'BLOOD'
+namespace oil.eval
+
+test "eval calls the public agent symbol" {
+    assert oil.agent.workspace_probe() == "oil.agent"
+}
+BLOOD
+blood pkg graph
+blood test --engine native
+
+mv eval ../eval
+mkdir consumer
+cat > workspace.blood <<'BLOOD'
 Workspace {
     toolchain: "0.0.30"
     members: ["agent", "consumer"]
 }
 BLOOD
-    cat > consumer/package.blood <<'BLOOD'
+cat > consumer/package.blood <<'BLOOD'
 Package {
     name: "consumer"
     deps: [Dep { name: "oil.agent" }]
 }
 BLOOD
-    cat > consumer/main.blood <<'BLOOD'
+cat > consumer/main.blood <<'BLOOD'
 namespace consumer
 
 pub fn main() -> u8 {
     if oil.agent.workspace_probe() == "oil.agent" { 0 } else { 1 }
 }
 BLOOD
-    unshare -Urn env XDG_CACHE_HOME="$scratch/cache" BLOOD_OFFLINE=1 sh -eu <<'SH'
+export XDG_CACHE_HOME="$1/build-cache"
 blood pkg graph
 blood build consumer.main -o ./consumer-bin
 ./consumer-bin
@@ -85,7 +94,7 @@ SH
 )
 ```
 
-The graph listed only the consumer and `oil.agent`. Blood built `consumer.main` as a native executable and the executable exited with status 0.
+The namespace showed only `lo`. The first graph showed that `oil.eval` depends on `oil.agent`, which has zero dependencies. Blood compiled native test objects and reported `picked=1 executed=1 passed=1 failed=0`. The second graph listed only the consumer and `oil.agent`. Blood built `consumer.main` as a native executable, which exited with status 0. Blood resolved both graphs directly from the workspace without a lockfile or fetched packages.
 
 ## Limits and next question
 
@@ -94,4 +103,4 @@ The experiment covers package resolution, public visibility, native testing and 
 ## What we explored
 
 - The [package guide pinned in D20](https://github.com/anomalyco/blood/blob/625d71bf7b6ad5b1fa9f9bbfedab346d34f6f8bb/docs/guide/packages.md#L3-L44) describes local workspace members and dependency declarations. The installed compiler’s `blood guide packages` confirms the same syntax and documents the workspace compiler pin.
-- [Blood’s MCP testing manifest](https://github.com/anomalyco/blood/blob/625d71bf7b6ad5b1fa9f9bbfedab346d34f6f8bb/pkg/mcp/testing/package.blood#L3-L8) gave us a source example of a testing package depending on a separate library. Oil’s [native eval test](../../eval/workspace_tests.blood) and the standalone consumer above reproduced that dependency direction locally.
+- [Blood’s MCP testing manifest](https://github.com/anomalyco/blood/blob/625d71bf7b6ad5b1fa9f9bbfedab346d34f6f8bb/pkg/mcp/testing/package.blood#L3-L8) gave us a source example of a testing package depending on a separate library. Oil’s temporary native test and standalone consumer reproduced that dependency direction locally.
