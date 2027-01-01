@@ -12,13 +12,12 @@ Use the existing Blood install if it reports the version below. To reproduce the
 
 ```sh
 oil_toolchain=$(mktemp -d) && (
-    set -eu
-    cd "$oil_toolchain"
     archive=blood-0.0.30-linux-x86_64.tar.gz
-    curl -fsSLO "https://github.com/anomalyco/blood/releases/download/v0.0.30/$archive"
-    printf '%s  %s\n' 634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab "$archive" |
-        sha256sum -c -
-    tar -xzf "$archive"
+    cd "$oil_toolchain" &&
+        curl -fsSLO "https://github.com/anomalyco/blood/releases/download/v0.0.30/$archive" &&
+        printf '%s  %s\n' 634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab "$archive" |
+            sha256sum -c - &&
+        tar -xzf "$archive"
 ) && export PATH="$oil_toolchain:$PATH" && blood --version && clang --version
 ```
 
