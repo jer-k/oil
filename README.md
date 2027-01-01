@@ -12,7 +12,7 @@ Fridgedoor's household assistant is our first application. Imagine it proposes a
 
 ## Where to start
 
-Follow the [implementation roadmap](docs/roadmap.md) from [issue #1](https://github.com/jer-k/oil/issues/1). The first milestone is an offline agent loop with a faux model, an in-memory store and a Code Mode executor double. The [GitHub milestones](https://github.com/jer-k/oil/milestones) track progress.
+Use the [Blood workspace setup](docs/explorations/blood-workspace.md) to check the workspace offline and reproduce the native package experiment. The [implementation roadmap](docs/roadmap.md) leads from that experiment to an offline agent loop with a faux model, an in-memory store and a Code Mode executor double. The [GitHub milestones](https://github.com/jer-k/oil/milestones) track progress.
 
 ## A recovery question
 
@@ -24,7 +24,7 @@ Now imagine it crashed just **before** the grocery service received the request.
 
 We're taking one architectural principle at a time. We'll record implementation questions and revisit them when a small experiment can help us choose. A useful result might be discovering the limits of a guarantee we'd hoped to provide.
 
-Oil is in the discussion stage. We’ll build and test on a laptop with a [local Blood host and SQLite](docs/decisions/local-host.md). Cloudflare is a likely later deployment target.
+The first Blood workspace experiment runs locally. We’ll build and test the agent on a laptop with a [local Blood host and SQLite](docs/decisions/local-host.md). Cloudflare is a likely later deployment target.
 
 - [Architecture](docs/architecture.md) maps the pieces of an agent as we decide on them, starting with the agent loop.
 - [Project notes](docs/project.md) explain the household workflow, the boundary between Oil and Fridgedoor, and the ideas we've explored.

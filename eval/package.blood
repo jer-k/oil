@@ -1,0 +1,4 @@
+Package {
+    name: "oil.eval"
+    deps: [Dep { name: "oil.agent" }]
+}
