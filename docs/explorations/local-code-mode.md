@@ -2,6 +2,8 @@
 
 2027-01-01 · [Issue #7](https://github.com/jer-k/oil/issues/7) · [D31](../decisions/code-mode.md) · [D32](../decisions/code-mode-executor.md) · [D33](../decisions/executor-recovery.md) · [Q116](../questions.md#building-the-first-model-and-tool-loop)
 
+This note records the system Lua prototype. [D38](../decisions/default-sandbox.md) selects Blood Lua. The [dispatch experiment](blood-lua-dispatch.md) identifies the compiler constraint at Oil's callback boundary.
+
 ## Engine comparison
 
 We used Blood 0.0.30 on Jeremy's x86-64 Linux laptop. The engine comparisons used disposable workspaces and synthetic data.
