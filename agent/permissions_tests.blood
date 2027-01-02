@@ -332,6 +332,67 @@ test "current household authority can deny the exact chore held before dispatch"
     }
 }
 
+test "the dispatcher selects the requester across runs and rechecks the exact later call" {
+    let first_requester = RequesterId { value: "first-member" }
+    let second_requester = RequesterId { value: "second-member" }
+    let inputs: Vec<std.json.Value> = [
+        .Str("soccer"), .Str("choir"), .Str("library"), .Str("swimming"), .Str("piano"),
+    ]
+    let calls = inputs.map { input => ToolRequest { name: "calendar.lookup", input: input.clone() } }
+    let held = ToolCallId { run: 2, turn: 2, ordinal: 2 }
+    provide {
+        PrimaryStore.Memory(), PolicyTrace.Memory,
+        Model.Faux([
+            .Ok(.Program(CodeModeRequest { call_id: "first", source: "0" })),
+            .Ok(.Answer("Soccer starts at 17:00.")),
+            .Ok(.Program(CodeModeRequest { call_id: "second", source: "1" })),
+            .Ok(.Program(CodeModeRequest { call_id: "third", source: "2" })),
+        ]),
+        ScriptedToolRegistry([.Ok(.Str("17:00"))]),
+        ToolPrograms([[calls[0].clone()], calls.slice(1, 3), calls.slice(3, 5)], false),
+        ApplicationAuthorization.Scripted([.Allow, .Deny, .Allow, .Deny, .Allow, .Deny]),
+        AgentPermissions.Scripted([.Allow, .Allow, .Deny, .RequireConfirmation, .RequireConfirmation, .Allow]),
+    } {
+        assert run("When does soccer start?", first_requester)? == "Soccer starts at 17:00."
+        let result = run("Check my other activities.", second_requester) catch {
+            RunError.ConfirmationRequired(call) => {
+                assert call == held
+                "Held"
+            },
+            _ => ?,
+        }
+        assert result == "Held"
+        assert ToolObservations.received() == [
+            .Some(.Success(.Str("17:00"))), .Some(.Rejected(.Denied)), .Some(.Rejected(.Denied)),
+            .Some(.Rejected(.Denied)), .Some(.ConfirmationRequired(held)),
+        ]
+        assert FixtureCalls.inputs() == [.Str("soccer")]
+
+        let history = PrimaryStore.history()?
+        assert rebuild(history)?.pending == .Some(.ToolConfirmation(held))
+        let dispatch_checks = PolicyTrace.observations()
+        assert dispatch_checks.len() == inputs.len() * 2
+        for index in 0..inputs.len() {
+            let requester = if index == 0 { first_requester } else { second_requester }
+            assert dispatch_checks[index * 2] == PolicyObservation {
+                application: true, requester: requester.clone(), definition: calendar_definition(), input: inputs[index].clone(),
+            }
+            assert dispatch_checks[index * 2 + 1] == PolicyObservation {
+                application: false, requester: requester.clone(), definition: calendar_definition(), input: inputs[index].clone(),
+            }
+        }
+
+        assert recheck_pending_tool(held)? == ToolPolicyDecisions { application: .Deny, agent: .Allow }
+        let observations = PolicyTrace.observations()
+        assert observations.len() == dispatch_checks.len() + 2
+        let held_check = dispatch_checks.len() - 2
+        assert observations[dispatch_checks.len()] == dispatch_checks[held_check]
+        assert observations[dispatch_checks.len() + 1] == dispatch_checks[held_check + 1]
+        assert FixtureCalls.inputs() == [.Str("soccer")]
+        assert PrimaryStore.history()? == history
+    }
+}
+
 test "a failed confirmation decision append leaves only the request and stops dispatch" {
     let call = ToolCallId { run: 1, turn: 1, ordinal: 1 }
     let request = ToolRequest { name: "calendar.lookup", input: .Str("soccer") }

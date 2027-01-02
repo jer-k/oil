@@ -8,13 +8,16 @@ The faux model submits a program to an executor double, which asks to delete a s
 
 In a second trial, the parent has delete access and the agent requires confirmation. The loop should hold the exact call before recording a handler attempt. The executor double keeps calling and returns a failure. The saved program should still be pending with its original call. Recheck that call after revoking the parent’s access and verify denial, zero handler invocations and a chore that still exists.
 
+A regression trial starts two runs in one conversation with different trusted requesters. The second run holds its second calendar lookup on its second turn. Each lookup has a distinct input. Both policies should receive the requester and arguments for each dispatch and receive the held lookup’s exact facts again at recheck. Only the first requester’s allowed lookup should reach the handler.
+
 ## Observations
 
 - The [policy tests](../../agent/permissions_tests.blood) passed both household trials and all nine application and agent decision pairs through the real loop. Both policies received the registered definition and exact validated JSON. Unknown tools and invalid inputs exited before either policy. The held call blocked further dispatch and inference. The recheck rejected a different call ID, kept the original requester and arguments, and returned the current denial.
 - The [append failure tests](../../agent/tool_dispatch_tests.blood) cut each of 11 appends from the first nested request through the enclosing program result. A separate cut at the confirmation decision verified that both policies ran and the store returned the injected failure, leaving only the request and zero attempts. The executor saw the halt and the committed prefix remained rebuildable.
 - The generated policy sequence test passed 1,024 sampled seeds. It varied program length, inputs and policy decisions, and checked observed checks, outcomes and handler inputs up to the first hold. The existing nested dispatch, loop and faux model sweeps also passed 1,024 seeds each.
 - The bounded nested history test covered 408 combinations of 17 listed prefixes and 24 candidate events. It checked reconstruction and store enforcement, including dispatch before a policy decision, duplicate or mismatched records, and attempts to finish a held program. The count is exhaustive over the listed prefixes and events.
-- Three disposable changes each failed a targeted test. They ignored the application’s denial, substituted the claimed parent identity for the child, and returned the old policy decision at recheck. All 24 native tests, check and lint passed with a fresh cache and only loopback available.
+- Six disposable changes each failed a targeted test. The first three ignored the application’s denial, substituted the claimed parent identity for the child, and returned the old policy decision at recheck. The shared-conversation trial also failed when dispatch used the first run’s requester or when recheck used the first turn or first nested call. The failure was an assertion on the recorded policy input in each indexing case.
+- All 25 native tests, check and lint passed with a fresh cache and only loopback available.
 
 ## Interfaces and limits
 
@@ -29,6 +32,7 @@ Run from the workspace root with Blood 0.0.30. To repeat the network-isolated ch
 ```sh
 export BLOOD_OFFLINE=1 BLOOD_TEST_CC=clang BLOOD_NO_VERDICT_CACHE=1
 blood test --engine native
+blood test --engine native -k 'across runs and rechecks'
 blood test --engine native -k 'generated policy sequences' --seeds 0:1024
 blood test --engine native -k 'generated nested calls' --seeds 0:1024
 blood test --engine native -k 'loop records generated program' --seeds 0:1024
