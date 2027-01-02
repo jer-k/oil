@@ -1,0 +1,181 @@
+namespace oil.agent
+
+@target(os: "linux")
+@tag("local-lua")
+test "local Lua executes a program and sends one tool request" {
+    provide { std.sys.Host, CodeModeExecutor.LocalLua } {
+        let request = CodeModeRequest {
+            call_id: "summary",
+            source: "return call_tool('calendar.lookup', [[\"soccer\"]])",
+        }
+        let expected = ToolRequest { name: "calendar.lookup", input: .Str("soccer") }
+        let result = CodeModeExecutor.execute(request) { call =>
+            assert call == expected
+            .Some(.Success(.Str("17:00")))
+        }?
+        assert result == CodeModeResult { call_id: "summary", output: std.json.Value.Str("17:00").encode() }
+    }
+}
+
+test "local Lua is unavailable when native process spawning is disabled" {
+    provide { std.sys.Process.Test, CodeModeExecutor.LocalLua } {
+        assert CodeModeExecutor.describe().is_none()
+        let result = lua_without_tools("return 'did not start'")
+        assert result == .Err(.Unavailable("Could not start the local Lua sandbox"))
+    }
+}
+
+priv fn lua_without_tools(source: str) -> Result<CodeModeResult, ExecutorError> needs { CodeModeExecutor } {
+    try CodeModeExecutor.execute(CodeModeRequest { call_id: "lua", source: source.clone() }) { _ =>
+        assert false
+        .None
+    }
+}
+
+@target(os: "linux")
+@tag("local-lua")
+test "local Lua restricts globals and bounds computation source memory and output" {
+    provide { std.sys.Host, CodeModeExecutor.LocalLua } {
+        let isolated = lua_without_tools("""
+        assert(io == nil and os == nil and debug == nil and package == nil)
+        assert(require == nil and dofile == nil and loadfile == nil and load == nil)
+        assert(_G == nil and print == nil and coroutine == nil and string.dump == nil)
+        counter = 42
+        return "ok"
+        """)?
+        assert isolated.output == "ok"
+        assert lua_without_tools("assert(counter == nil); return 'fresh'")?.output == "fresh"
+        assert lua_without_tools("local x =") is .Err(.Syntax(_))
+        assert lua_without_tools("return {}") == .Err(.Binding("Lua program must return a UTF-8 string"))
+        assert lua_without_tools("return string.char(255)") ==
+            .Err(.Binding("Lua strings crossing the host boundary must be UTF-8"))
+        assert lua_without_tools("return call_tool('calendar.lookup', 'null null')") ==
+            .Err(.Binding("call_tool input must be one JSON value"))
+        assert lua_without_tools("pcall(function() while true do end end); return 'continued'") ==
+            .Err(.Limit("Lua instruction limit reached"))
+        assert lua_without_tools("return string.rep('x', 128 * 1024 * 1024)") ==
+            .Err(.Limit("Lua memory limit reached"))
+        assert lua_without_tools("return string.rep('x', 16384)")?.output.len() == 16_384
+        assert lua_without_tools("return string.rep('x', 16385)") == .Err(.Limit("Lua result exceeds 16 KiB"))
+        let large_source = std.text.from_utf8(Vec.filled(16_385, 'x'))?
+        assert lua_without_tools(large_source) == .Err(.Limit("Lua source exceeds 16 KiB"))
+    }
+}
+
+@target(os: "linux")
+@tag("local-lua")
+test "local Lua launcher drops a synthetic inherited descriptor and sandbox environment" {
+    let launcher = lua_command()
+    assert launcher.env == .Some([])
+    provide { std.sys.Host } {
+        let args: Vec<str> = launcher.args.slice(0, 5)
+        args[3] = "exec 9</dev/null\n$LUA_LAUNCHER"
+        args.push("/usr/bin/bash")
+        args.push("-c")
+        args.push("[[ ! -e /proc/self/fd/9 ]] || exit 1\nexec \"$$@\"")
+        args.push("check-descriptor")
+        for index in 5..launcher.args.len() - 1 { args.push(launcher.args[index].clone()) }
+        args.push("""
+        assert(os.getenv("OIL_TEST_VALUE") == nil)
+        assert(io.open("/etc/passwd") == nil and io.open("/proc/self/status") == nil)
+        assert(io.open("/oil-fixture", "w") == nil)
+        print("isolated")
+        """)
+        launcher.args = move args
+        launcher.env = .Some(["OIL_TEST_VALUE=synthetic"])
+        let output = std.sys.Process.run(launcher)?
+        assert output.stdout == "isolated\n"
+    }
+}
+
+@target(os: "linux")
+@tag("local-lua")
+@timeout(ms: 15_000)
+test "local Lua launcher enforces CPU and wall limits independently of the VM hook" {
+    provide { std.sys.Host } {
+        let command = lua_command()
+        command.timeout_ns = 3_000_000_000
+        let worker = command.args.len() - 1
+        command.args[worker] = "while true do end"
+        let cpu = std.sys.Process.run_status(command)?
+        assert cpu.status == .Code { code: 137 } || cpu.status == .Signal { number: 9 }
+
+        command.timeout_ns = 8_000_000_000
+        command.args[worker] = """
+        io.stdout:write("R", string.pack(">I4", 0))
+        io.stdout:flush()
+        io.stdin:read(1)
+        """
+        let child = std.sys.spawn_io(command, std.sys.SpawnOptions.piped())?
+        let pending = std.bytes.Bytes.new()
+        let ready: Result<Option<LuaFrame>, ExecutorError> = try read_lua_frame(mut child, mut pending)
+        let wall: Result<Option<std.sys.Exit>, std.sys.IoError> = try child.wait_within(7_000_000_000)
+        child.abort()
+        assert ready? is .Some(frame) && frame.kind == 'R'
+        let status = wall?
+        assert status == .Some(.Code { code: 137 }) || status == .Some(.Signal { number: 9 })
+    }
+}
+
+@target(os: "linux")
+@tag("local-lua")
+test "local Lua halts on each uncommitted nested tool fact" {
+    let request = CodeModeRequest {
+        call_id: "calendar",
+        source: """
+        pcall(call_tool, "calendar.lookup", [["soccer"]])
+        call_tool("calendar.lookup", [["swimming"]])
+        return "calendar summary"
+        """,
+    }
+    // Cut request, policy, attempt, and outcome in turn. Only the outcome cut
+    // permits the first handler to have run. The second call must stay unrecorded.
+    for position in 4..8 {
+        provide {
+            std.sys.Host, CodeModeExecutor.LocalLua, PrimaryStore.Memory(), FailAppendAt(position),
+            Model.Faux([.Ok(.Program(request.clone())), .Ok(.Answer("Done."))]),
+            AllowToolCalls, ScriptedToolRegistry([.Ok(.Str("17:00"))]),
+        } {
+            let stopped = run("Check our calendar.", fixture_requester()) catch {
+                StoreError.Unavailable(message) => message.clone(),
+                _ => ?,
+            }
+            assert stopped == "Injected append failure at $position"
+            let events = PrimaryStore.history()?
+            let conversation = rebuild(events)?
+            assert events.len() == position && FauxModel.remaining() == 1
+            assert conversation.pending == .Some(.ProgramOutcome(attempt(1, 1, .Program), request.clone()))
+            assert FixtureCalls.inputs() == if position == 7 { [.Str("soccer")] } else { [] }
+        }
+    }
+}
+
+@target(os: "linux")
+@tag("local-lua")
+test "local Lua round trips generated JSON tool calls" (seed: u64) {
+    let tape = std.tape.fresh(seed)
+    let size = tape.pick(12_000)
+    let bulk = std.text.from_utf8(Vec.filled(size, 'x'))?
+    let fixtures: Vec<std.json.Value> = [
+        .Null, .Bool(true), .from_u64(tape.pick(256)), .Str("soirée\n\r\t\""),
+        .Str(bulk.clone()), std.json.Value.parse("{\"days\":[1,null,{\"event\":\"soccer\"}]}")?,
+    ]
+    let input = fixtures[tape.pick(fixtures.len())]
+    let reply = fixtures[tape.pick(fixtures.len())]
+    let input_json = input.encode()
+    let request = CodeModeRequest {
+        call_id: "calendar-λ-$seed",
+        source: "local text = call_tool('calendar.lookup', [==[$input_json]==]); return text",
+    }
+    let seen: u64 = 0
+    provide { std.sys.Host, CodeModeExecutor.LocalLua } {
+        let result = CodeModeExecutor.execute(request) { call =>
+            assert call == ToolRequest { name: "calendar.lookup", input: input.clone() }
+            seen += 1
+            .Some(.Success(reply.clone()))
+        }?
+        assert seen == 1
+        assert result.call_id == request.call_id
+        assert result.output == reply.encode()
+    }
+}

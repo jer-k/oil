@@ -1,6 +1,12 @@
 namespace oil.agent
 
 @derive(Eq)
+pub struct CodeModeInterface {
+    pub language: str,
+    pub bindings: str,
+}
+
+@derive(Eq)
 pub struct CodeModeRequest {
     pub call_id: str,
     pub source: str,
@@ -36,5 +42,6 @@ pub enum ModelError {
 
 pub service Model {
     /// Performs one inference over the caller's messages in conversation order.
-    fn infer(messages: [ModelMessage]) -> ModelResponse fails { ModelError }
+    /// The optional Code Mode interface describes programs the provider may request.
+    fn infer(messages: [ModelMessage], code_mode: Option<CodeModeInterface>) -> ModelResponse fails { ModelError }
 }

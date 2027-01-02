@@ -1,0 +1,247 @@
+namespace oil.agent
+
+priv const LUA_SOURCE_BYTES: u64 = 16_384
+priv const LUA_FRAME_BYTES: u64 = 16_384
+priv const LUA_TOOL_CALLS: u64 = 16
+priv const LUA_WALL_NS: u64 = 5_000_000_000
+
+/// Local Linux executor for Jeremy's x86-64 glibc installation.
+pub layer CodeModeExecutor.LocalLua: CodeModeExecutor needs { std.sys.Process } {
+    fn describe() -> Option<CodeModeInterface> {
+        if !std.sys.allows_native_spawn() { return .None }
+        .Some(CodeModeInterface {
+            language: "Lua 5.4",
+            bindings: "Return a UTF-8 string. call_tool(name, input_json) takes a registered tool name and one JSON value encoded as a string. On success it returns JSON text. On failure it returns nil, a code (unknown_tool, invalid_input, denied, or handler:<code>), and a message. Calls are synchronous. Example: local value = call_tool('calendar.lookup', [[\"soccer\"]]); return value or 'Lookup failed'.",
+        })
+    }
+
+    fn execute(request: CodeModeRequest, call_tool: ToolRequest -> Option<ToolOutcome>)
+        -> CodeModeResult fails { ExecutorError }
+    {
+        if request.source.len() > LUA_SOURCE_BYTES {
+            fail .Limit("Lua source exceeds 16 KiB")
+        }
+        let options = std.sys.SpawnOptions.piped()
+        options.stderr = .Null
+        let child = std.sys.spawn_io(lua_command(), options) catch {
+            _ => fail .Unavailable("Could not start the local Lua sandbox"),
+        }
+        let outcome: Result<str, ExecutorError> = try run_lua(mut child, request.source, call_tool)
+        child.abort()
+        CodeModeResult { call_id: request.call_id.clone(), output: outcome? }
+    }
+}
+
+priv fn lua_command() -> std.sys.Command {
+    // Only executables and shared libraries trusted by this host enter the read-only root.
+    let command = std.sys.command("/usr/bin/bash")
+    command.cwd = "/"
+    command.env = .Some([])
+    command.timeout_ns = LUA_WALL_NS
+    command.args = [
+        "--noprofile", "--norc", "-c", LUA_LAUNCHER, "oil-lua",
+        "/usr/bin/timeout", "--foreground", "--signal=KILL", "5s",
+        "/usr/bin/prlimit", "--as=67108864:67108864", "--cpu=1:1", "--core=0:0", "--fsize=0:0", "--",
+        "/usr/bin/bwrap", "--unshare-all", "--unshare-user", "--disable-userns",
+        "--die-with-parent", "--new-session", "--clearenv", "--cap-drop", "ALL",
+        "--ro-bind", "/usr/bin/lua5.4", "/lua",
+        "--ro-bind", "/usr/lib/ld-linux-x86-64.so.2", "/loader",
+        "--ro-bind", "/usr/lib/libc.so.6", "/lib/libc.so.6",
+        "--ro-bind", "/usr/lib/libm.so.6", "/lib/libm.so.6",
+        "--ro-bind", "/usr/lib/libreadline.so.8", "/lib/libreadline.so.8",
+        "--ro-bind", "/usr/lib/libncursesw.so.6", "/lib/libncursesw.so.6",
+        "--remount-ro", "/", "--chdir", "/", "--",
+        "/loader", "--library-path", "/lib", "/lua", "-E", "-e", LUA_WORKER,
+    ]
+    command
+}
+
+// Bubblewrap can forward inherited descriptors to its payload. Close them before
+// launching it. Bash receives an empty environment and only these fixed arguments.
+priv const LUA_LAUNCHER: str = """
+[[ -d /proc/self/fd ]] || exit 1
+for path in /proc/self/fd/[0-9]*; do
+    fd=$${path##*/}
+    if (( fd > 2 )); then exec {fd}>&- || exit 1; fi
+done
+exec "$$@"
+"""
+
+priv struct LuaFrame {
+    pub kind: u8,
+    pub text: str,
+}
+
+// Each pipe frame is one tag, a big-endian u32 length, then UTF-8 text.
+priv fn read_lua_frame(mut child: std.sys.IoChild, mut pending: std.bytes.Bytes) -> Option<LuaFrame>
+    fails { ExecutorError }
+{
+    let needed: u64 = 5
+    loop {
+        if pending.len() >= needed {
+            let size = std.bytes.load_u32_be(pending.view_of(), 1).to_u64()
+            if size > LUA_FRAME_BYTES {
+                fail .Limit("Lua frame exceeds 16 KiB")
+            }
+            if pending.len() >= 5 + size {
+                let kind = pending.byte(0)
+                let value = pending.to_str_range(5, 5 + size) catch {
+                    _ => fail .Binding("Lua strings crossing the host boundary must be UTF-8"),
+                }
+                pending.consume(5 + size)
+                return .Some(LuaFrame { kind, text: move value })
+            }
+            needed = 5 + size
+        }
+        let read = child.read_stdout_within(mut pending, LUA_WALL_NS) catch {
+            error => fail lua_io_error(error),
+        }
+        if read == 0 { return .None }
+    }
+}
+
+priv fn lua_io_error(error: std.sys.IoError) -> ExecutorError {
+    if error.kind == .TimedOut {
+        return .Limit("Lua wall-clock limit reached")
+    }
+    .Unavailable("Local Lua sandbox pipe failed")
+}
+
+priv fn write_lua_frame(mut child: std.sys.IoChild, kind: u8, text: str) fails { ExecutorError } {
+    if text.len() > LUA_FRAME_BYTES {
+        fail .Limit("Lua frame exceeds 16 KiB")
+    }
+    let frame = std.bytes.Bytes.with_capacity(5 + text.len())
+    frame.push_byte(kind)
+    frame.push_u32_be(text.len().to_u32())
+    frame.push_str(text)
+    child.write_all(frame.view_of()) catch {
+        error => fail lua_io_error(error),
+    }
+}
+
+priv fn run_lua(mut child: std.sys.IoChild, source: str, call_tool: ToolRequest -> Option<ToolOutcome>)
+    -> str fails { ExecutorError }
+{
+    let pending = std.bytes.Bytes.new()
+    let .Some(ready) = read_lua_frame(mut child, mut pending)? else {
+        fail .Unavailable("Local Lua sandbox did not start")
+    }
+    if ready.kind != 'R' || !ready.text.is_empty() || !pending.is_empty() {
+        fail .Unavailable("Invalid local Lua sandbox handshake")
+    }
+    write_lua_frame(mut child, 'S', source)?
+    let calls: u64 = 0
+    loop {
+        let .Some(frame) = read_lua_frame(mut child, mut pending)? else {
+            let exit = child.wait_within(LUA_WALL_NS) catch { error => fail lua_io_error(error) }
+            if exit == .Some(.Code { code: 137 }) || exit == .Some(.Signal { number: 9 }) || exit.is_none() {
+                fail .Limit("Lua sandbox exceeded its process budget or was killed")
+            }
+            fail .Execution("Lua sandbox exited without a result")
+        }
+        match frame.kind {
+            'O' => return frame.text.clone(),
+            'S' => fail .Syntax(frame.text.clone()),
+            'E' => fail .Execution(frame.text.clone()),
+            'B' => fail .Binding(frame.text.clone()),
+            'L' => fail .Limit(frame.text.clone()),
+            'C' => {
+                if calls >= LUA_TOOL_CALLS { fail .Limit("Lua tool call limit reached") }
+                let .Some(input) = read_lua_frame(mut child, mut pending)? else {
+                    fail .Unavailable("Incomplete Lua tool request")
+                }
+                if input.kind != 'I' || !pending.is_empty() {
+                    fail .Unavailable("Invalid Lua tool request")
+                }
+                let value = std.json.Value.parse(input.text) catch {
+                    _ => fail .Binding("call_tool input must be one JSON value"),
+                }
+                calls += 1
+                // Abort the worker without replying when the journal cannot continue.
+                let .Some(outcome) = call_tool(ToolRequest { name: frame.text.clone(), input: move value }) else {
+                    fail .Interrupted
+                }
+                send_tool_outcome(mut child, outcome)?
+            },
+            _ => fail .Unavailable("Invalid local Lua sandbox frame"),
+        }
+    }
+}
+
+priv fn send_tool_outcome(mut child: std.sys.IoChild, outcome: ToolOutcome) fails { ExecutorError } {
+    let (code, message) = match outcome {
+        .Success(value) => return write_lua_frame(mut child, 'O', value.encode())?,
+        .Rejected(.UnknownTool) => ("unknown_tool", "Tool is not registered"),
+        .Rejected(.InvalidInput(reason)) => ("invalid_input", reason.clone()),
+        .Rejected(.Denied) => ("denied", "Tool call denied"),
+        .Handler(error) => ("handler:${error.code}", error.message.clone()),
+        .ConfirmationRequired(_) => fail .Interrupted,
+    }
+    write_lua_frame(mut child, 'F', code)?
+    write_lua_frame(mut child, 'M', message)?
+}
+
+priv const LUA_WORKER: str = """
+assert(_VERSION == "Lua 5.4")
+local pack, unpack, sub = string.pack, string.unpack, string.sub
+local exit = os.exit
+local function send(kind, text)
+    io.stdout:write(kind, pack(">I4", #text), text)
+    io.stdout:flush()
+end
+local function stop(kind, text)
+    send(kind, text)
+    exit(0, false)
+end
+local function receive()
+    local header = io.stdin:read(5)
+    if not header or #header ~= 5 then exit(1, false) end
+    local size = unpack(">I4", header, 2)
+    if size > 16384 then exit(1, false) end
+    local text = io.stdin:read(size)
+    if not text or #text ~= size then exit(1, false) end
+    return sub(header, 1, 1), text
+end
+local function call_tool(name, input)
+    if type(name) ~= "string" or type(input) ~= "string" then
+        stop("B", "call_tool expects a name and JSON text")
+    end
+    if #name > 16384 or #input > 16384 then
+        stop("L", "Lua tool input exceeds 16 KiB")
+    end
+    send("C", name)
+    send("I", input)
+    local kind, value = receive()
+    if kind == "O" then return value end
+    if kind ~= "F" then exit(1, false) end
+    local message_kind, message = receive()
+    if message_kind ~= "M" then exit(1, false) end
+    return nil, value, message
+end
+string.dump = nil
+local env = {
+    call_tool = call_tool, assert = assert, error = error, ipairs = ipairs, pairs = pairs,
+    next = next, pcall = pcall, xpcall = xpcall, select = select, tonumber = tonumber,
+    tostring = tostring, type = type, math = math, string = string, table = table, utf8 = utf8
+}
+send("R", "")
+local kind, source = receive()
+if kind ~= "S" then exit(1, false) end
+local program, message = load(source, "=program", "t", env)
+if not program then stop("S", message) end
+local ticks = 100
+debug.sethook(function()
+    ticks = ticks - 1
+    if ticks == 0 then stop("L", "Lua instruction limit reached") end
+end, "", 1000)
+local ok, value = pcall(program)
+debug.sethook()
+if not ok then
+    if value == "not enough memory" then stop("L", "Lua memory limit reached") end
+    stop("E", type(value) == "string" and sub(value, 1, 16384) or "Lua raised a non-string error")
+end
+if type(value) ~= "string" then stop("B", "Lua program must return a UTF-8 string") end
+if #value > 16384 then stop("L", "Lua result exceeds 16 KiB") end
+stop("O", value)
+"""

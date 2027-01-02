@@ -423,3 +423,172 @@ test "a failed confirmation decision append leaves only the request and stops di
         assert snapshot.runs[0].turns[0].tool_calls[0].attempt.is_none()
     }
 }
+
+priv const DISPATCH_SCRIPT: str = """
+local value, code, message = call_tool("calendar.missing", "null")
+assert(value == nil and code == "unknown_tool")
+value, code, message = call_tool("calendar.lookup", "null")
+assert(value == nil and code == "invalid_input" and message == "Expected an event name")
+value, code = call_tool("calendar.lookup", [["private"]])
+assert(value == nil and code == "denied")
+value = call_tool("calendar.lookup", [["soccer"]])
+assert(value == [["17:00"]])
+value, code, message = call_tool("calendar.lookup", [["swimming"]])
+assert(value == nil and code == "handler:calendar_down" and message == "Calendar offline")
+"""
+
+priv const HOLD_SCRIPT: str = """
+pcall(call_tool, "calendar.lookup", [["school"]])
+call_tool("calendar.lookup", [["soccer"]])
+error("program continued after hold")
+"""
+
+priv layer ContractDouble(at_end: Option<ExecutorError>, hold: bool): CodeModeExecutor {
+    fn describe() -> Option<CodeModeInterface> { .None }
+
+    fn execute(request: CodeModeRequest, call_tool: ToolRequest -> Option<ToolOutcome>)
+        -> CodeModeResult fails { ExecutorError }
+    {
+        if at_end is .Some(.Limit(_)) {
+            for count in 1..=16 {
+                let input: std.json.Value = .Str("soccer")
+                assert call_tool(ToolRequest { name: "calendar.lookup", input: move input }) == .Some(.Success(.Str("17:00")))
+            }
+            fail .Limit("Lua tool call limit reached")
+        }
+        assert call_tool(ToolRequest { name: "calendar.missing", input: .Null }) == .Some(.Rejected(.UnknownTool))
+        assert call_tool(ToolRequest { name: "calendar.lookup", input: .Null }) ==
+            .Some(.Rejected(.InvalidInput("Expected an event name")))
+        assert call_tool(ToolRequest { name: "calendar.lookup", input: .Str("private") }) == .Some(.Rejected(.Denied))
+        assert call_tool(ToolRequest { name: "calendar.lookup", input: .Str("soccer") }) == .Some(.Success(.Str("17:00")))
+        assert call_tool(ToolRequest { name: "calendar.lookup", input: .Str("swimming") }) ==
+            .Some(.Handler(ToolFailure { code: "calendar_down", message: "Calendar offline" }))
+        if hold {
+            let call = ToolCallId { run: 1, turn: 1, ordinal: 6 }
+            assert call_tool(ToolRequest { name: "calendar.lookup", input: .Str("school") }) ==
+                .Some(.ConfirmationRequired(call))
+            fail .Interrupted
+        }
+        if at_end is .Some(error) { fail error.clone() }
+        CodeModeResult { call_id: request.call_id.clone(), output: "17:00" }
+    }
+}
+
+priv fn check_dispatch_contract(source: str, failure: Option<ExecutorError>, hold: bool)
+    needs { CodeModeExecutor } fails { StoreError, HistoryError, RunError }
+{
+    let program = CodeModeRequest { call_id: "calendar", source: source.clone() }
+    let start = CodeModeResult { call_id: "calendar", output: "17:00" }
+    let interface = CodeModeExecutor.describe()
+    provide {
+        PrimaryStore.Memory(), PolicyTrace.Memory,
+        ApplicationAuthorization.Scripted([.Deny, .Allow, .Allow, .Allow]),
+        AgentPermissions.Scripted([.Allow, .Allow, .Allow, .RequireConfirmation]),
+        ScriptedToolRegistry([.Ok(.Str("17:00")), .Err(ToolFailure { code: "calendar_down", message: "Calendar offline" })]),
+        Model.Faux([.Ok(.Program(program)), .Ok(.Answer("Done."))]), CheckModelIntent,
+    } {
+        let result: Result<str, RunError> = try {
+            .Ok(run("Check our calendar.", fixture_requester())?)
+        } catch {
+            RunError.ConfirmationRequired(call) => .Err(.ConfirmationRequired(call)),
+            RunError.Executor(error) => .Err(.Executor(error.clone())),
+            _ => ?,
+        }
+        let snapshot = rebuild(PrimaryStore.history()?)?
+        let turns = snapshot.runs[0].turns
+        let step = turns[0]
+        assert step.inference.code_mode == interface
+        assert step.tool_calls.len() == if hold { 6 } else { 5 }
+        assert FixtureCalls.inputs() == [.Str("soccer"), .Str("swimming")]
+        assert step.tool_calls[0].outcome == .Some(.Rejected(.UnknownTool))
+        assert step.tool_calls[1].outcome == .Some(.Rejected(.InvalidInput("Expected an event name")))
+        assert step.tool_calls[2].outcome == .Some(.Rejected(.Denied))
+        assert step.tool_calls[3].outcome == .Some(.Success(.Str("17:00")))
+        assert step.tool_calls[4].outcome == .Some(.Handler(ToolFailure { code: "calendar_down", message: "Calendar offline" }))
+        for index in 0..step.tool_calls.len() {
+            assert step.tool_calls[index].call == ToolCallId { run: 1, turn: 1, ordinal: index + 1 }
+        }
+        let policy = PolicyTrace.observations()
+        assert policy.len() == if hold { 8 } else { 6 }
+        for index in 0..policy.len() {
+            assert policy[index].application == (index % 2 == 0)
+            assert policy[index].requester == fixture_requester()
+            assert policy[index].input == step.tool_calls[2 + index / 2].request.input
+        }
+        if hold {
+            let held = step.tool_calls[5]
+            assert result == .Err(.ConfirmationRequired(held.call))
+            assert snapshot.pending == .Some(.ToolConfirmation(held.call))
+            assert held.request.input == .Str("school") && held.attempt.is_none() && held.outcome.is_none()
+            assert step.program is .Some(program_step) && program_step.outcome.is_none()
+            assert turns.len() == 1 && FauxModel.remaining() == 1
+        } else if failure is .Some(error) {
+            assert result == .Err(.Executor(error.clone()))
+            assert step.program is .Some(program_step) && program_step.outcome == .Some(.Err(error.clone()))
+            assert snapshot.pending.is_none() && FauxModel.remaining() == 1
+        } else {
+            assert result == .Ok("Done.")
+            assert step.program is .Some(program_step) && program_step.outcome == .Some(.Ok(start.clone()))
+            assert turns[1].inference.code_mode == interface
+            assert FauxModel.requests()[1][2] == .ProgramResult(start.clone())
+        }
+    }
+}
+
+@target(os: "linux")
+@tag("local-lua")
+test "local Lua and double follow the same dispatcher contract" {
+    let success = DISPATCH_SCRIPT.clone()
+    success.push("\nreturn '17:00'")
+    let broken_source = DISPATCH_SCRIPT.clone()
+    broken_source.push("\nerror('bad calendar summary', 0)")
+    let held = DISPATCH_SCRIPT.clone()
+    held.push("\n")
+    held.push(HOLD_SCRIPT)
+    let failure: Option<ExecutorError> = .Some(.Execution("bad calendar summary"))
+    provide { ContractDouble(.None, false) } { check_dispatch_contract(success, .None, false)? }
+    provide { ContractDouble(failure.clone(), false) } { check_dispatch_contract(broken_source, failure, false)? }
+    provide { ContractDouble(.None, true) } { check_dispatch_contract(held, .None, true)? }
+    provide { std.sys.Host, CodeModeExecutor.LocalLua } {
+        assert CodeModeExecutor.describe() is .Some(info) && info.language == "Lua 5.4" &&
+            info.bindings.contains("call_tool(name, input_json)")
+        check_dispatch_contract(success, .None, false)?
+        check_dispatch_contract(broken_source, failure, false)?
+        check_dispatch_contract(held, .None, true)?
+    }
+}
+
+priv fn check_dispatch_cap() needs { CodeModeExecutor } fails { StoreError, HistoryError, RunError } {
+    let request = CodeModeRequest {
+        call_id: "calendar",
+        source: "while true do call_tool('calendar.lookup', [[\"soccer\"]]) end",
+    }
+    provide {
+        PrimaryStore.Memory(), Model.Faux([.Ok(.Program(request))]), AllowToolCalls,
+        ScriptedToolRegistry(Vec.filled(16, .Ok(.Str("17:00")))),
+    } {
+        let final_error: Option<ExecutorError> = try {
+            let _ = run("Check our calendar repeatedly.", fixture_requester())?
+            .None
+        } catch {
+            RunError.Executor(error) => .Some(error.clone()),
+            _ => ?,
+        }
+        let snapshot = rebuild(PrimaryStore.history()?)?
+        let error: ExecutorError = .Limit("Lua tool call limit reached")
+        assert final_error == .Some(error.clone())
+        assert FixtureCalls.inputs() == Vec.filled(16, std.json.Value.Str("soccer"))
+        let turn = snapshot.runs[0].turns[0]
+        assert turn.tool_calls.len() == 16
+        assert turn.tool_calls[15].call == ToolCallId { run: 1, turn: 1, ordinal: 16 }
+        assert turn.program is .Some(program) && program.outcome == .Some(.Err(error.clone()))
+        assert snapshot.pending.is_none()
+    }
+}
+
+@target(os: "linux")
+@tag("local-lua")
+test "local Lua and double stop dispatch at the configured call cap" {
+    provide { ContractDouble(.Some(.Limit("Lua tool call limit reached")), false) } { check_dispatch_cap()? }
+    provide { std.sys.Host, CodeModeExecutor.LocalLua } { check_dispatch_cap()? }
+}

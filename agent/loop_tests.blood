@@ -27,6 +27,8 @@ priv layer CodeModeExecutor.Script(move script: Vec<Result<CodeModeResult, Execu
 {
     let calls: std.sync.Mutex<Vec<CodeModeRequest>> = std.sync.Mutex.new<Vec<CodeModeRequest>>([])
 
+    fn describe() -> Option<CodeModeInterface> { .None }
+
     fn execute(request: CodeModeRequest, call_tool: ToolRequest -> Option<ToolOutcome>)
         -> CodeModeResult fails { ExecutorError }
     {
@@ -46,18 +48,20 @@ priv layer CodeModeExecutor.Script(move script: Vec<Result<CodeModeResult, Execu
     }
 }
 
-priv layer Model.CheckIntent: Model needs { Model, PrimaryStore } {
-    fn infer(messages: [ModelMessage]) -> ModelResponse fails { ModelError } {
+priv layer CheckModelIntent: Model needs { Model, PrimaryStore } {
+    fn infer(messages: [ModelMessage], code_mode: Option<CodeModeInterface>) -> ModelResponse fails { ModelError } {
         let history = PrimaryStore.history() ?? []
         assert !history.is_empty()
-        assert history[history.len() - 1] is .InferenceStarted(_)
+        assert history[history.len() - 1] is .InferenceStarted(_, offered) && offered == code_mode
         let conversation = rebuild(history) ?? empty_conversation()
         assert conversation.messages == messages.to_vec()
-        Model.infer(messages)?
+        Model.infer(messages, code_mode)?
     }
 }
 
 priv layer CodeModeExecutor.CheckIntent: CodeModeExecutor needs { CodeModeExecutor, PrimaryStore } {
+    fn describe() -> Option<CodeModeInterface> { CodeModeExecutor.describe() }
+
     fn execute(request: CodeModeRequest, call_tool: ToolRequest -> Option<ToolOutcome>)
         -> CodeModeResult fails { ExecutorError }
     {
@@ -96,7 +100,7 @@ test "direct answers finish and a later run uses the same conversation" {
         PrimaryStore.Memory(),
         ToolRegistry.Empty, AllowToolCalls,
         Model.Faux([.Ok(.Answer("Make pasta.")), .Ok(.Answer("We have tomatoes."))]),
-        Model.CheckIntent,
+        CheckModelIntent,
         CodeModeExecutor.Script([]),
     } {
         assert run("What should we cook?", fixture_requester())? == "Make pasta."
@@ -107,10 +111,10 @@ test "direct answers finish and a later run uses the same conversation" {
         let second = attempt(2, 1, .Inference)
         let expected: Vec<RunEvent> = [
             .RunStarted("What should we cook?", fixture_requester()),
-            .InferenceStarted(first),
+            .InferenceStarted(first, .None),
             .InferenceFinished(first, .Ok(.Answer("Make pasta."))),
             .RunStarted("Do we have sauce?", fixture_requester()),
-            .InferenceStarted(second),
+            .InferenceStarted(second, .None),
             .InferenceFinished(second, .Ok(.Answer("We have tomatoes."))),
         ]
         assert history == expected
@@ -154,7 +158,7 @@ test "loop records generated program turns in order and continues with matching 
 
         let inference = attempt(1, index + 1, .Inference)
         let execution = attempt(1, index + 1, .Program)
-        events.push(.InferenceStarted(inference))
+        events.push(.InferenceStarted(inference, .None))
         events.push(.InferenceFinished(inference, .Ok(move response)))
         events.push(.ProgramStarted(execution))
         events.push(.ProgramFinished(execution, .Ok(move result)))
@@ -163,7 +167,7 @@ test "loop records generated program turns in order and continues with matching 
     requests.push(transcript.clone())
     model.push(.Ok(.Answer(answer.clone())))
     let final_attempt = attempt(1, count + 1, .Inference)
-    events.push(.InferenceStarted(final_attempt))
+    events.push(.InferenceStarted(final_attempt, .None))
     events.push(.InferenceFinished(final_attempt, .Ok(.Answer(answer.clone()))))
     transcript.push(.Assistant(.Answer(answer.clone())))
 
@@ -171,7 +175,7 @@ test "loop records generated program turns in order and continues with matching 
         PrimaryStore.Memory(),
         ToolRegistry.Empty, AllowToolCalls,
         Model.Faux(move model),
-        Model.CheckIntent,
+        CheckModelIntent,
         CodeModeExecutor.Script(move executor),
         CodeModeExecutor.CheckIntent,
     } {
@@ -211,11 +215,11 @@ test "failure at each append stops the loop at the committed prefix" {
     let second = attempt(1, 2, .Inference)
     let events: Vec<RunEvent> = [
         .RunStarted(question.clone(), fixture_requester()),
-        .InferenceStarted(first),
+        .InferenceStarted(first, .None),
         .InferenceFinished(first, .Ok(.Program(program.clone()))),
         .ProgramStarted(execution),
         .ProgramFinished(execution, .Ok(result.clone())),
-        .InferenceStarted(second),
+        .InferenceStarted(second, .None),
         .InferenceFinished(second, .Ok(.Answer("Soccer starts at 17:00."))),
     ]
     let pending: Vec<Option<PendingWork>> = [

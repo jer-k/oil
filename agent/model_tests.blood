@@ -14,7 +14,7 @@ test "model accepts a caller supplied program result on the next inference" {
     let messages = initial.clone()
 
     provide { Model.Faux(move script) } {
-        let response = Model.infer(messages)?
+        let response = Model.infer(messages, .None)?
         assert response == program
         assert messages == initial
         assert FauxModel.remaining() == 1
@@ -28,7 +28,7 @@ test "model accepts a caller supplied program result on the next inference" {
             call_id: request.call_id.clone(),
             output: "17:00",
         }))
-        assert Model.infer(messages)? == answer
+        assert Model.infer(messages, .None)? == answer
 
         let requests = FauxModel.requests()
         assert requests.len() == 2
@@ -51,15 +51,15 @@ test "faux model distinguishes scripted failures from repeated exhaustion" {
     let messages: Vec<ModelMessage> = [.User("When does soccer start?")]
 
     provide { Model.Faux(move script) } {
-        let first: Result<ModelResponse, ModelError> = try Model.infer(messages)
+        let first: Result<ModelResponse, ModelError> = try Model.infer(messages, .None)
         assert first == .Err(.Provider("ScriptExhausted"))
         assert FauxModel.remaining() == 1
-        assert Model.infer(messages)? == answer
+        assert Model.infer(messages, .None)? == answer
         assert FauxModel.remaining() == 0
 
-        let extra: Result<ModelResponse, ModelError> = try Model.infer(messages)
+        let extra: Result<ModelResponse, ModelError> = try Model.infer(messages, .None)
         assert extra == .Err(.ScriptExhausted)
-        let repeated: Result<ModelResponse, ModelError> = try Model.infer(messages)
+        let repeated: Result<ModelResponse, ModelError> = try Model.infer(messages, .None)
         assert repeated == .Err(.ScriptExhausted)
         assert FauxModel.remaining() == 0
         assert FauxModel.requests() == [
@@ -78,7 +78,7 @@ test "faux model starts exhausted with an empty script" {
     provide { Model.Faux(move script) } {
         assert FauxModel.remaining() == 0
         assert FauxModel.requests().is_empty()
-        let response: Result<ModelResponse, ModelError> = try Model.infer(messages)
+        let response: Result<ModelResponse, ModelError> = try Model.infer(messages, .None)
         assert response == .Err(.ScriptExhausted)
         assert FauxModel.requests() == [messages.clone()]
     }
@@ -94,30 +94,30 @@ test "faux model installations keep independent scripts and request logs" {
     let inner: Vec<Result<ModelResponse, str>> = [.Ok(.Answer("We need eggs."))]
 
     provide { Model.Faux(move outer) } {
-        assert Model.infer(milk)? == .Answer("We have milk.")
+        assert Model.infer(milk, .None)? == .Answer("We have milk.")
 
         provide { Model.Faux(move inner) } {
             assert FauxModel.requests().is_empty()
             assert FauxModel.remaining() == 1
-            assert Model.infer(eggs)? == .Answer("We need eggs.")
+            assert Model.infer(eggs, .None)? == .Answer("We need eggs.")
             assert FauxModel.requests() == [eggs.clone()]
             assert FauxModel.remaining() == 0
         }
 
         assert FauxModel.requests() == [milk.clone()]
         assert FauxModel.remaining() == 1
-        assert Model.infer(milk)? == .Answer("The milk is on the top shelf.")
+        assert Model.infer(milk, .None)? == .Answer("The milk is on the top shelf.")
         assert FauxModel.requests() == [milk.clone(), milk.clone()]
     }
 }
 
 priv fn ask_about_soccer() -> ModelResponse needs { Model } fails { ModelError } {
     let messages: Vec<ModelMessage> = [.User("When does soccer start?")]
-    Model.infer(messages)?
+    Model.infer(messages, .None)?
 }
 
 priv layer Model.CalendarFixture: Model {
-    fn infer(messages: [ModelMessage]) -> ModelResponse fails { ModelError } {
+    fn infer(messages: [ModelMessage], _code_mode: Option<CodeModeInterface>) -> ModelResponse fails { ModelError } {
         if messages.len() == 1 && messages[0] == .User("When does soccer start?") {
             return .Answer("Soccer starts at 18:00.")
         }

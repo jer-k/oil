@@ -64,6 +64,8 @@ priv layer GroceryTools: oil.agent.ToolRegistry needs { Groceries } {
 }
 
 priv layer GroceryProgram: oil.agent.CodeModeExecutor {
+    fn describe() -> Option<oil.agent.CodeModeInterface> { .None }
+
     fn execute(
         request: oil.agent.CodeModeRequest, call_tool: oil.agent.ToolRequest -> Option<oil.agent.ToolOutcome>,
     ) -> oil.agent.CodeModeResult fails { oil.agent.ExecutorError } {

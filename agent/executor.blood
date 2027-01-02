@@ -3,9 +3,17 @@ namespace oil.agent
 @derive(Eq)
 pub enum ExecutorError {
     Execution(str),
+    Syntax(str),
+    Binding(str),
+    Limit(str),
+    Unavailable(str),
+    Interrupted,
 }
 
 pub service CodeModeExecutor {
+    /// The interface a provider can advertise for a new program.
+    fn describe() -> Option<CodeModeInterface>
+
     /// Executes one program. A successful result carries the request's call ID.
     /// Calls the host synchronously for each tool request. Stop on ConfirmationRequired
     /// or None. The host holds the pending call or reports the journal failure and

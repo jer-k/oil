@@ -32,7 +32,7 @@ priv fn first_tool_attempt(call: ToolCallId) -> AttemptId {
 @derive(Eq)
 pub enum RunEvent {
     RunStarted(str, RequesterId),
-    InferenceStarted(AttemptId),
+    InferenceStarted(AttemptId, Option<CodeModeInterface>),
     InferenceFinished(AttemptId, Result<ModelResponse, ModelError>),
     ProgramStarted(AttemptId),
     ToolRequested(ToolCallId, ToolRequest, Option<ToolDefinition>),
@@ -52,6 +52,7 @@ pub enum HistoryError {
 @derive(Eq)
 pub struct InferenceStep {
     pub attempt: AttemptId,
+    pub code_mode: Option<CodeModeInterface>,
     pub outcome: Option<Result<ModelResponse, ModelError>>,
 }
 
@@ -134,7 +135,7 @@ priv fn apply_event(mut conversation: Conversation, event: RunEvent) fails { His
                 run: run, turn: 1, step: .Inference, number: 1,
             }))
         },
-        .InferenceStarted(id) => {
+        .InferenceStarted(id, code_mode) => {
             let .Some(.Inference(expected)) = conversation.pending else {
                 fail .InvalidTransition
             }
@@ -142,7 +143,7 @@ priv fn apply_event(mut conversation: Conversation, event: RunEvent) fails { His
                 fail .InvalidTransition
             }
             conversation.runs[id.run - 1].turns.push(Turn {
-                inference: InferenceStep { attempt: id, outcome: .None },
+                inference: InferenceStep { attempt: id, code_mode: code_mode.clone(), outcome: .None },
                 program: .None,
                 tool_calls: [],
             })

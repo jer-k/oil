@@ -72,6 +72,8 @@ priv layer ToolPrograms(move programs: Vec<Vec<ToolRequest>>, fail_program: bool
 {
     let received: std.sync.Mutex<Vec<Option<ToolOutcome>>> = std.sync.Mutex.new<Vec<Option<ToolOutcome>>>([])
 
+    fn describe() -> Option<CodeModeInterface> { .None }
+
     fn execute(request: CodeModeRequest, call_tool: ToolRequest -> Option<ToolOutcome>)
         -> CodeModeResult fails { ExecutorError }
     {
@@ -199,7 +201,7 @@ test "a failed tool append halts dispatch even when the executor keeps calling" 
     let third_finished: RunEvent = .ToolFinished(first_tool_attempt(third_call), .Ok(third_outcome.clone()))
     let events: Vec<RunEvent> = [
         .RunStarted(prompt.clone(), fixture_requester()),
-        .InferenceStarted(attempt(1, 1, .Inference)),
+        .InferenceStarted(attempt(1, 1, .Inference), .None),
         .InferenceFinished(attempt(1, 1, .Inference), .Ok(.Program(request.clone()))),
         .ProgramStarted(program),
         .ToolRequested(first_call, first.clone(), .Some(calendar_definition())),
@@ -296,7 +298,7 @@ test "bounded nested history rejects incomplete and mismatched transitions" {
     let source = CodeModeRequest { call_id: "calendar", source: "0" }
     let base: Vec<RunEvent> = [
         .RunStarted("Check soccer.", fixture_requester()),
-        .InferenceStarted(inference),
+        .InferenceStarted(inference, .None),
         .InferenceFinished(inference, .Ok(.Program(source))),
         .ProgramStarted(program),
     ]

@@ -42,8 +42,9 @@ priv fn drive(mut conversation: Conversation, start: u64, prompt: str, requester
     loop {
         match conversation.pending.clone() {
             .Some(.Inference(id)) => {
-                record(mut conversation, mut length, .InferenceStarted(id))?
-                let outcome: Result<ModelResponse, ModelError> = try Model.infer(conversation.messages)
+                let code_mode = CodeModeExecutor.describe()
+                record(mut conversation, mut length, .InferenceStarted(id, code_mode.clone()))?
+                let outcome: Result<ModelResponse, ModelError> = try Model.infer(conversation.messages, code_mode)
                 record(mut conversation, mut length, .InferenceFinished(id, outcome.clone()))?
                 match move outcome {
                     .Ok(.Answer(answer)) => return answer,
