@@ -6,8 +6,15 @@ Jeremy is learning how durable agents work by building a framework in Blood. Fri
 
 1. Find the assigned issue in the [implementation roadmap](docs/roadmap.md). Check its prerequisites, GitHub status and [first experiment](docs/questions.md#before-the-first-experiment) before starting. Read the [mission](README.md), [project notes](docs/project.md) and [decision log](docs/decisions.md).
 2. Check the [architecture map](docs/architecture.md) and follow the decision links for the piece under discussion.
-3. Check the working tree before editing. Run the [offline workspace checks](docs/explorations/blood-workspace.md#check-the-workspace-offline) with Blood 0.0.30. The [workspace](docs/explorations/blood-workspace.md), [model provider](docs/explorations/faux-model.md) and [inner loop](docs/explorations/inner-loop.md) experiments establish the native test path. The [tool dispatch](docs/explorations/tool-dispatch.md) and [permissions](docs/explorations/tool-permissions.md) experiments verified nested identities, validation, both policy checks and rechecking a held call. The [local Code Mode experiment](docs/explorations/local-code-mode.md) ran the same dispatcher contract with the double and a sandboxed Lua 5.4 process, including exact holds and journal failures. Use that note for the laptop's launcher prerequisites and seeded checks. The next roadmap question after review of [#7](https://github.com/jer-k/oil/issues/7) is how a small synthetic [MCP server](https://github.com/jer-k/oil/issues/8) fits the same tool interface.
+3. Check the working tree before editing. Run the [offline workspace checks](docs/explorations/blood-workspace.md#check-the-workspace-offline) with Blood 0.0.30. The [workspace](docs/explorations/blood-workspace.md), [model provider](docs/explorations/faux-model.md) and [inner loop](docs/explorations/inner-loop.md) experiments establish the native test path. The [tool dispatch](docs/explorations/tool-dispatch.md) and [permissions](docs/explorations/tool-permissions.md) experiments verified nested identities, validation, both policy checks and rechecking a held call. For [#7](https://github.com/jer-k/oil/issues/7), follow [D38](docs/decisions/default-sandbox.md). The system Lua and Bubblewrap implementation was a [prototype](docs/explorations/local-code-mode.md). Verify the same dispatcher contract with Blood Lua before moving to [#8](https://github.com/jer-k/oil/issues/8).
 4. Build and test on Jeremy’s laptop. [D34](docs/decisions/local-host.md) sets a replaceable local Blood host with SQLite. Cloudflare is a likely later target. OpenAI is the first live provider. Local ChatGPT plan access has been researched and still needs a live test.
+
+## Decision checkpoint
+
+1. Before implementing a ticket, check the decisions and investigate what the pinned Blood toolchain already provides. Summarize the proposed approach, alternatives and unresolved decisions. Use disposable experiments to answer factual questions.
+2. Discuss consequential choices with Jeremy before implementing them. These include new dependencies or host requirements, architectural boundaries, public behavior, policies and default limits. Explain the tradeoff with a concrete workload. A successful experiment establishes feasibility. Jeremy decides whether to adopt it.
+3. When delegating, include the agreed scope and decisions in the brief. If a new consequential choice arises, the implementer should report it to the reviewer and pause the affected work. Proceed with routine details and choices Jeremy already approved.
+4. Review the diff against the agreed design as well as the tests. Check for new requirements, fallback behavior and hardcoded limits. Send deviations back for correction. Review the PR with Jeremy before merging.
 
 ## Testing and review
 
@@ -16,6 +23,7 @@ For each component, name the behavior that must hold and the failure that would 
 - Use property tests when a rule should hold across many inputs or sequences. Generate cases with seeded `std.Tape` tests or `verify.property`. For example, vary the faux model's script and calls independently, then check each response and the remaining entries.
 - Consider model checking for small state machines. State the bounds and assumptions, then check that the implementation follows the model. Use `requires` and `ensures` for runtime contracts where useful.
 - Use simulation to exercise timing, scheduling and failure points. Verify that the fault fired. Claims about surviving process loss need a real restart against persistent storage.
+- For [Blood Lua](docs/decisions/default-sandbox.md), inherit `lua.Limits.standard()` and let applications and trials override VM limits through the executor layer. Keep test timeouts on the runner. Leave run budgets to [D15](docs/decisions/execution-limits.md) and [#12](https://github.com/jer-k/oil/issues/12). Exercise realistic payloads and sequences before proposing additional limits.
 - During review, check that the tests reach the important cases and would catch a broken implementation. Run the [offline checks](docs/explorations/blood-workspace.md#check-the-workspace-offline) and any additional verification the change needs. Record how to reproduce generated failures, including a seed or replay token. Distinguish sampled results, bounded exploration and proofs in the handoff.
 
 ## Design notes by topic
@@ -44,9 +52,7 @@ For each component, name the behavior that must hold and the failure that would 
 
 ## How to continue
 
-- Agree on architectural principles now. Record implementation questions in [the backlog](docs/questions.md) and revisit them when code or an experiment can distinguish the options. Agree on one small experiment before implementing it.
-
-- Work on one agreed question at a time. Explain the tradeoff with a concrete example. Discuss consequential decisions before implementing them. If Jeremy has already chosen the experiment, carry it through and verify it.
+- Work on one agreed question at a time. Record implementation questions in [the backlog](docs/questions.md) and revisit them when code or an experiment can distinguish the options. If Jeremy has chosen the experiment, carry it through and verify it.
 - Record scenarios Jeremy wants to revisit in the [scenario index](docs/scenarios/README.md). Keep the dialogue, competing designs and open questions together.
 - Keep examples and experimental findings distinct. Verify Blood syntax and package behavior against the selected toolchain. Earlier sketches of agent APIs were hypothetical.
 - Use synthetic household data. Keep experiments local unless a task calls for an external integration. Reading the sibling Fridgedoor project for context doesn't require changing it.
