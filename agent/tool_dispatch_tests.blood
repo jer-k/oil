@@ -68,13 +68,13 @@ priv service ToolObservations {
 }
 
 priv layer ToolPrograms(move programs: Vec<Vec<ToolRequest>>, fail_program: bool):
-    CodeModeExecutor, ToolObservations
+    CodeModeExecutor, ToolObservations needs { ToolDispatch }
 {
     let received: std.sync.Mutex<Vec<Option<ToolOutcome>>> = std.sync.Mutex.new<Vec<Option<ToolOutcome>>>([])
 
     fn describe() -> Option<CodeModeInterface> { .None }
 
-    fn execute(request: CodeModeRequest, call_tool: ToolRequest -> Option<ToolOutcome>)
+    fn execute(request: CodeModeRequest, program: view ProgramDispatch)
         -> CodeModeResult fails { ExecutorError }
     {
         let index = std.num.parse_u64(request.source) catch { _ => fail .Execution("Expected a fixture index") }
@@ -83,7 +83,7 @@ priv layer ToolPrograms(move programs: Vec<Vec<ToolRequest>>, fail_program: bool
         }
         for call in calls {
             // Deliberately continue when the host halts, to exercise its failure latch.
-            let outcome = call_tool(call)
+            let outcome = ToolDispatch.call(program, call)
             received.with { log => log.push(outcome.clone()) }
         }
         if fail_program {
@@ -156,7 +156,7 @@ test "generated nested calls keep identity and route each outcome through its ow
 
     provide {
         PrimaryStore.Memory(), Model.Faux(move responses), AllowToolCalls, ScriptedToolRegistry(move fixtures),
-        ToolPrograms(move source, false),
+        ToolDispatch.Live, ToolPrograms(move source, false),
     } {
         assert run("First household", fixture_requester())? == "Done."
         assert run("Second household", fixture_requester())? == "Done."
@@ -222,7 +222,7 @@ test "a failed tool append halts dispatch even when the executor keeps calling" 
             PrimaryStore.Memory(), FailAppendAt(position),
             Model.Faux([.Ok(.Program(request.clone())), .Ok(.Answer("Done."))]),
             AllowToolCalls, ScriptedToolRegistry([.Ok(first_outcome.clone()), .Ok(third_outcome.clone())]),
-            ToolPrograms([[first.clone(), invalid.clone(), third.clone()]], false),
+            ToolDispatch.Live, ToolPrograms([[first.clone(), invalid.clone(), third.clone()]], false),
         } {
             let stopped = run(prompt, fixture_requester()) catch {
                 StoreError.Unavailable(message) => {
@@ -270,7 +270,7 @@ test "an explicit executor failure keeps the completed tool outcome in history" 
     provide {
         PrimaryStore.Memory(), AllowToolCalls, ScriptedToolRegistry([.Err(failure.clone())]),
         Model.Faux([.Ok(.Program(request)), .Ok(.Answer("Done."))]),
-        ToolPrograms([[call]], true),
+        ToolDispatch.Live, ToolPrograms([[call]], true),
     } {
         let error: ExecutorError = .Execution("Program stopped after its tool calls")
         let stopped = run("Check soccer.", fixture_requester()) catch {

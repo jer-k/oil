@@ -17,7 +17,7 @@ priv enum JournalError {
 /// Accepts a user message and drives one run through its answer, failure, or hold.
 /// The host supplies the trusted requester and exclusive access to this conversation.
 pub fn run(prompt: str, requester: RequesterId) -> str
-    needs { PrimaryStore, Model, CodeModeExecutor, ToolRegistry, ApplicationAuthorization, AgentPermissions }
+    needs { PrimaryStore, Model, CodeModeExecutor }
     fails { StoreError, HistoryError, RunError }
 {
     let history = PrimaryStore.history()?
@@ -34,7 +34,7 @@ pub fn run(prompt: str, requester: RequesterId) -> str
 }
 
 priv fn drive(mut conversation: Conversation, start: u64, prompt: str, requester: RequesterId) -> str
-    needs { PrimaryStore, Model, CodeModeExecutor, ToolRegistry, ApplicationAuthorization, AgentPermissions }
+    needs { PrimaryStore, Model, CodeModeExecutor }
     fails { JournalError, RunError }
 {
     let length = start
@@ -54,23 +54,20 @@ priv fn drive(mut conversation: Conversation, start: u64, prompt: str, requester
             },
             .Some(.Program(id, request)) => {
                 record(mut conversation, mut length, .ProgramStarted(id))?
-                let halted: Option<JournalError> = .None
-                let outcome: Result<CodeModeResult, ExecutorError> = try CodeModeExecutor.execute(request) { tool =>
-                    if halted.is_some() || conversation.pending is .Some(.ToolConfirmation(_)) {
-                        return .None
-                    }
-                    let result: Result<ToolOutcome, JournalError> = try dispatch_tool(mut conversation, mut length, id, tool)
-                    match move result {
-                        .Ok(value) => .Some(value),
-                        .Err(error) => {
-                            halted = .Some(error)
-                            .None
-                        },
-                    }
+                let state = ProgramDispatchState {
+                    conversation: std.mem.replace(mut conversation, empty_conversation()),
+                    length,
+                    attempt: id,
+                    journal_error: .None,
                 }
-                if halted is .Some(error) {
-                    fail error
+                let program = ProgramDispatch { state: std.sync.Mutex.new(move state) }
+                let outcome: Result<CodeModeResult, ExecutorError> = try CodeModeExecutor.execute(request, program)
+                let dispatch = std.sync.Mutex.into_inner(move program.state)
+                if dispatch.journal_error is .Some(error) {
+                    fail error.clone()
                 }
+                conversation = move dispatch.conversation
+                length = dispatch.length
                 if conversation.pending is .Some(.ToolConfirmation(call)) {
                     fail RunError.ConfirmationRequired(call)
                 }

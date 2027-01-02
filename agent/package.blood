@@ -1,3 +1,4 @@
 Package {
     name: "oil.agent"
+    deps: [Dep { name: "lua", source: .Blood }]
 }

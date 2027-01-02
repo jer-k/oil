@@ -29,7 +29,7 @@ priv layer CodeModeExecutor.Script(move script: Vec<Result<CodeModeResult, Execu
 
     fn describe() -> Option<CodeModeInterface> { .None }
 
-    fn execute(request: CodeModeRequest, call_tool: ToolRequest -> Option<ToolOutcome>)
+    fn execute(request: CodeModeRequest, program: view ProgramDispatch)
         -> CodeModeResult fails { ExecutorError }
     {
         let index = calls.with { requests =>
@@ -62,7 +62,7 @@ priv layer CheckModelIntent: Model needs { Model, PrimaryStore } {
 priv layer CodeModeExecutor.CheckIntent: CodeModeExecutor needs { CodeModeExecutor, PrimaryStore } {
     fn describe() -> Option<CodeModeInterface> { CodeModeExecutor.describe() }
 
-    fn execute(request: CodeModeRequest, call_tool: ToolRequest -> Option<ToolOutcome>)
+    fn execute(request: CodeModeRequest, program: view ProgramDispatch)
         -> CodeModeResult fails { ExecutorError }
     {
         let history = PrimaryStore.history() ?? []
@@ -73,7 +73,7 @@ priv layer CodeModeExecutor.CheckIntent: CodeModeExecutor needs { CodeModeExecut
             fail .Execution("Expected a committed program intent")
         }
         assert request == pending
-        let result = CodeModeExecutor.execute(request, call_tool)?
+        let result = CodeModeExecutor.execute(request, program)?
         result.clone()
     }
 }

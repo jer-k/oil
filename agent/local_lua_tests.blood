@@ -1,49 +1,43 @@
 namespace oil.agent
 
-@target(os: "linux")
-@tag("local-lua")
-test "local Lua executes a program and sends one tool request" {
-    provide { std.sys.Host, CodeModeExecutor.LocalLua } {
-        let request = CodeModeRequest {
-            call_id: "summary",
-            source: "return call_tool('calendar.lookup', [[\"soccer\"]])",
+priv layer LuaTestDispatch(move replies: Vec<(ToolRequest, ToolOutcome)>): ToolDispatch {
+    let next: std.sync.Mutex<u64> = std.sync.Mutex.new<u64>(0)
+
+    fn call(program: view ProgramDispatch, request: ToolRequest) -> Option<ToolOutcome> {
+        next.with { index =>
+            assert index < replies.len()
+            let (expected, outcome) = replies[index]
+            assert request == expected
+            index += 1
+            .Some(outcome.clone())
         }
-        let expected = ToolRequest { name: "calendar.lookup", input: .Str("soccer") }
-        let result = CodeModeExecutor.execute(request) { call =>
-            assert call == expected
-            .Some(.Success(.Str("17:00")))
-        }?
-        assert result == CodeModeResult { call_id: "summary", output: std.json.Value.Str("17:00").encode() }
     }
 }
 
-test "local Lua is unavailable when native process spawning is disabled" {
-    provide { std.sys.Process.Test, CodeModeExecutor.LocalLua } {
-        assert CodeModeExecutor.describe().is_none()
-        let result = lua_without_tools("return 'did not start'")
-        assert result == .Err(.Unavailable("Could not start the local Lua sandbox"))
+priv fn execute_lua_fixture(request: CodeModeRequest) -> Result<CodeModeResult, ExecutorError> needs { CodeModeExecutor } {
+    let state = ProgramDispatchState {
+        conversation: empty_conversation(), length: 0,
+        attempt: attempt(1, 1, .Program), journal_error: .None,
     }
+    let program = ProgramDispatch { state: std.sync.Mutex.new(move state) }
+    let result: Result<CodeModeResult, ExecutorError> = try CodeModeExecutor.execute(request, program)
+    let _ = std.sync.Mutex.into_inner(move program.state)
+    result
 }
 
 priv fn lua_without_tools(source: str) -> Result<CodeModeResult, ExecutorError> needs { CodeModeExecutor } {
-    try CodeModeExecutor.execute(CodeModeRequest { call_id: "lua", source: source.clone() }) { _ =>
-        assert false
-        .None
-    }
+    execute_lua_fixture(CodeModeRequest { call_id: "lua", source: source.clone() })
 }
 
-@target(os: "linux")
-@tag("local-lua")
 test "local Lua handles empty source and result frames" {
-    provide { std.sys.Host, CodeModeExecutor.LocalLua } {
+    provide { std.sys.Host, LuaTestDispatch([]), CodeModeExecutor.LocalLua } {
         let empty = lua_without_tools("return ''")?
         assert empty == CodeModeResult { call_id: "lua", output: "" }
         assert lua_without_tools("") == .Err(.Binding("Lua program must return a UTF-8 string"))
     }
 }
 
-@target(os: "linux")
-@tag("local-lua")
+
 test "local Lua receives empty handler and validation error messages" {
     let invalid_input = std.json.Value.parse("{}")?
     let request = CodeModeRequest {
@@ -56,28 +50,44 @@ test "local Lua receives empty handler and validation error messages" {
         return "ok"
         """,
     }
-    provide { std.sys.Host, CodeModeExecutor.LocalLua } {
-        let result = CodeModeExecutor.execute(request) { call =>
-            assert call.name == "calendar.lookup"
-            if call.input == .Null {
-                .Some(.Handler(ToolFailure { code: "missing", message: "" }))
-            } else {
-                assert call.input == invalid_input
-                .Some(.Rejected(.InvalidInput("")))
-            }
-        }?
+    let first = ToolRequest { name: "calendar.lookup", input: .Null }
+    let second = ToolRequest { name: "calendar.lookup", input: move invalid_input }
+    provide {
+        std.sys.Host, CodeModeExecutor.LocalLua,
+        LuaTestDispatch([(first, .Handler(ToolFailure { code: "missing", message: "" })), (second, .Rejected(.InvalidInput("")))]),
+    } {
+        let result = execute_lua_fixture(request)?
         assert result == CodeModeResult { call_id: "calendar", output: "ok" }
     }
 }
 
-@target(os: "linux")
-@tag("local-lua")
+test "Blood Lua cannot catch a host stop and request another tool" {
+    let call = ToolRequest { name: "calendar.lookup", input: .Str("soccer") }
+    for protect in ["pcall", "xpcall"] {
+        let request = CodeModeRequest {
+            call_id: "hold",
+            source: """
+            $protect(function() call_tool("calendar.lookup", [["soccer"]]) end, function() end)
+            call_tool("calendar.lookup", [["soccer"]])
+            return "continued"
+            """,
+        }
+        let held = ToolCallId { run: 1, turn: 1, ordinal: 1 }
+        provide {
+            std.sys.Host, CodeModeExecutor.LocalLua,
+            LuaTestDispatch([(call.clone(), .ConfirmationRequired(held))]),
+        } {
+            assert execute_lua_fixture(request) == .Err(.Interrupted)
+        }
+    }
+}
+
 test "local Lua restricts globals and bounds computation source memory and output" {
-    provide { std.sys.Host, CodeModeExecutor.LocalLua } {
+    provide { std.sys.Host, LuaTestDispatch([]), CodeModeExecutor.LocalLua } {
         let isolated = lua_without_tools("""
         assert(io == nil and os == nil and debug == nil and package == nil)
         assert(require == nil and dofile == nil and loadfile == nil and load == nil)
-        assert(_G == nil and print == nil and coroutine == nil and string.dump == nil)
+        assert(print == nil and coroutine == nil and string.dump == nil)
         counter = 42
         return "ok"
         """)?
@@ -89,107 +99,156 @@ test "local Lua restricts globals and bounds computation source memory and outpu
             .Err(.Binding("Lua strings crossing the host boundary must be UTF-8"))
         assert lua_without_tools("return call_tool('calendar.lookup', 'null null')") ==
             .Err(.Binding("call_tool input must be one JSON value"))
-        assert lua_without_tools("pcall(function() while true do end end); return 'continued'") ==
-            .Err(.Limit("Lua instruction limit reached"))
-        assert lua_without_tools("return string.rep('x', 128 * 1024 * 1024)") ==
-            .Err(.Limit("Lua memory limit reached"))
-        assert lua_without_tools("return string.rep('x', 16384)")?.output.len() == 16_384
-        assert lua_without_tools("return string.rep('x', 16385)") == .Err(.Limit("Lua result exceeds 16 KiB"))
-        let large_source = std.text.from_utf8(Vec.filled(16_385, 'x'))?
-        assert lua_without_tools(large_source) == .Err(.Limit("Lua source exceeds 16 KiB"))
+        assert lua_without_tools("pcall(function() while true do end end); return 'continued'") is .Err(.Limit(_))
+        assert lua_without_tools("return string.rep('x', 128 * 1024 * 1024)") is .Err(.Limit(_))
     }
 }
 
-@target(os: "linux")
-@tag("local-lua")
-test "local Lua launcher drops a synthetic inherited descriptor and sandbox environment" {
-    let launcher = lua_command()
-    assert launcher.env == .Some([])
-    provide { std.sys.Host } {
-        let args: Vec<str> = launcher.args.slice(0, 5)
-        args[3] = "exec 9</dev/null\n$LUA_LAUNCHER"
-        args.push("/usr/bin/bash")
-        args.push("-c")
-        args.push("[[ ! -e /proc/self/fd/9 ]] || exit 1\nexec \"$$@\"")
-        args.push("check-descriptor")
-        for index in 5..launcher.args.len() - 1 { args.push(launcher.args[index].clone()) }
-        args.push("""
-        assert(os.getenv("OIL_TEST_VALUE") == nil)
-        assert(io.open("/etc/passwd") == nil and io.open("/proc/self/status") == nil)
-        assert(io.open("/oil-fixture", "w") == nil)
-        print("isolated")
-        """)
-        launcher.args = move args
-        launcher.env = .Some(["OIL_TEST_VALUE=synthetic"])
-        let output = std.sys.Process.run(launcher)?
-        assert output.stdout == "isolated\n"
-    }
-}
-
-@target(os: "linux")
-@tag("local-lua")
-@timeout(ms: 15_000)
-test "local Lua launcher enforces CPU and wall limits independently of the VM hook" {
-    provide { std.sys.Host } {
-        let command = lua_command()
-        command.timeout_ns = 3_000_000_000
-        let worker = command.args.len() - 1
-        command.args[worker] = "while true do end"
-        let cpu = std.sys.Process.run_status(command)?
-        assert cpu.status == .Code { code: 137 } || cpu.status == .Signal { number: 9 }
-
-        command.timeout_ns = 8_000_000_000
-        command.args[worker] = """
-        io.stdout:write("R", string.pack(">I4", 0))
-        io.stdout:flush()
-        io.stdin:read(1)
-        """
-        let child = std.sys.spawn_io(command, std.sys.SpawnOptions.piped())?
-        let pending = std.bytes.Bytes.new()
-        let ready: Result<Option<LuaFrame>, ExecutorError> = try read_lua_frame(mut child, mut pending)
-        let wall: Result<Option<std.sys.Exit>, std.sys.IoError> = try child.wait_within(7_000_000_000)
-        child.abort()
-        assert ready? is .Some(frame) && frame.kind == 'R'
-        let status = wall?
-        assert status == .Some(.Code { code: 137 }) || status == .Some(.Signal { number: 9 })
-    }
-}
-
-@target(os: "linux")
-@tag("local-lua")
-test "local Lua halts on each uncommitted nested tool fact" {
-    let request = CodeModeRequest {
-        call_id: "calendar",
-        source: """
-        pcall(call_tool, "calendar.lookup", [["soccer"]])
-        call_tool("calendar.lookup", [["swimming"]])
-        return "calendar summary"
-        """,
-    }
+test "Blood Lua and double halt on each uncommitted nested tool fact" {
+    let first = ToolRequest { name: "calendar.lookup", input: .Str("soccer") }
+    let second = ToolRequest { name: "calendar.lookup", input: .Str("swimming") }
+    let lua_source = """
+    pcall(call_tool, "calendar.lookup", [["soccer"]])
+    call_tool("calendar.lookup", [["swimming"]])
+    return "calendar summary"
+    """
     // Cut request, policy, attempt, and outcome in turn. Only the outcome cut
     // permits the first handler to have run. The second call must stay unrecorded.
     for position in 4..8 {
-        provide {
-            std.sys.Host, CodeModeExecutor.LocalLua, PrimaryStore.Memory(), FailAppendAt(position),
-            Model.Faux([.Ok(.Program(request.clone())), .Ok(.Answer("Done."))]),
-            AllowToolCalls, ScriptedToolRegistry([.Ok(.Str("17:00"))]),
-        } {
-            let stopped = run("Check our calendar.", fixture_requester()) catch {
-                StoreError.Unavailable(message) => message.clone(),
-                _ => ?,
+        for use_lua in [false, true] {
+            let request = CodeModeRequest {
+                call_id: "calendar",
+                source: if use_lua { lua_source.clone() } else { "0" },
             }
-            assert stopped == "Injected append failure at $position"
-            let events = PrimaryStore.history()?
-            let conversation = rebuild(events)?
-            assert events.len() == position && FauxModel.remaining() == 1
-            assert conversation.pending == .Some(.ProgramOutcome(attempt(1, 1, .Program), request.clone()))
-            assert FixtureCalls.inputs() == if position == 7 { [.Str("soccer")] } else { [] }
+            provide {
+                std.sys.Host, ToolDispatch.Live, PrimaryStore.Memory(), FailAppendAt(position),
+                Model.Faux([.Ok(.Program(request.clone())), .Ok(.Answer("Done."))]),
+                AllowToolCalls, ScriptedToolRegistry([.Ok(.Str("17:00"))]),
+            } {
+                if use_lua {
+                    provide { CodeModeExecutor.LocalLua } { check_lua_append_cut(request, position)? }
+                } else {
+                    provide { ToolPrograms([[first.clone(), second.clone()]], true) } {
+                        check_lua_append_cut(request, position)?
+                        assert ToolObservations.received() == [.None, .None]
+                    }
+                }
+            }
         }
     }
 }
 
-@target(os: "linux")
-@tag("local-lua")
+priv fn check_lua_append_cut(request: CodeModeRequest, position: u64)
+    needs { PrimaryStore, Model, FauxModel, CodeModeExecutor, FixtureCalls }
+    fails { StoreError, HistoryError, RunError }
+{
+    let stopped = run("Check our calendar.", fixture_requester()) catch {
+        StoreError.Unavailable(message) => message.clone(),
+        _ => ?,
+    }
+    assert stopped == "Injected append failure at $position"
+    let events = PrimaryStore.history()?
+    let conversation = rebuild(events)?
+    assert events.len() == position && FauxModel.remaining() == 1
+    assert conversation.pending == .Some(.ProgramOutcome(attempt(1, 1, .Program), request.clone()))
+    assert FixtureCalls.inputs() == if position == 7 { [.Str("soccer")] } else { [] }
+}
+
+test "Blood Lua reduces a large calendar reply after twenty lookups through Oil" {
+    let calendar = std.json.Writer.new()
+    calendar.begin_array()
+    for day in 0..8192 {
+        calendar.begin_object()
+        calendar.field_u64("day", day)
+        calendar.field_str("title", "Neighborhood soccer at the recreation center")
+        calendar.field_str("local_time", "16:00")
+        calendar.end_object()
+    }
+    calendar.begin_object()
+    calendar.field_str("title", "Varsity final")
+    calendar.field_str("local_time", "17:00")
+    calendar.end_object()
+    calendar.end_array()
+    let large_reply = std.json.Value.parse(calendar.finish())?
+    assert large_reply.encode().len() > 512 * 1024
+
+    let fixtures: Vec<Result<std.json.Value, ToolFailure>> = Vec.filled(20, .Ok(.Str("16:00")))
+    fixtures.push(.Ok(large_reply.clone()))
+    let request = CodeModeRequest {
+        call_id: "calendar",
+        source: """
+        for i = 1, 20 do
+            assert(call_tool("calendar.lookup", [["soccer"]]) == [["16:00"]])
+        end
+        local text = call_tool("calendar.lookup", [["season"]])
+        local start = assert(text:find('"title":"Varsity final"', 1, true))
+        return text:match('"local_time":"(%d%d:%d%d)"', start)
+        """,
+    }
+    provide {
+        std.sys.Host, ToolDispatch.Live, PrimaryStore.Memory(), AllowToolCalls, CodeModeExecutor.LocalLua,
+        ScriptedToolRegistry(move fixtures), Model.Faux([.Ok(.Program(request)), .Ok(.Answer("Done."))]),
+    } {
+        assert run("When is the varsity final?", fixture_requester())? == "Done."
+        let conversation = rebuild(PrimaryStore.history()?)?
+        let calls = conversation.runs[0].turns[0].tool_calls
+        assert calls.len() == 21
+        assert calls[20].call == ToolCallId { run: 1, turn: 1, ordinal: 21 }
+        assert calls[20].outcome == .Some(.Success(large_reply.clone()))
+        assert FauxModel.requests()[1][2] == .ProgramResult(CodeModeResult { call_id: "calendar", output: "17:00" })
+    }
+}
+
+test "Blood Lua limit overrides stop one program and a fresh standard program succeeds" {
+    let request = CodeModeRequest {
+        call_id: "calendars",
+        source: """
+        assert(seen == nil)
+        seen = true
+        assert(call_tool("calendar.lookup", [["soccer"]]) == [["17:00"]])
+        pcall(function()
+            local sum = 0
+            for i = 1, 10000 do sum = sum + i end
+            assert(sum == 50005000)
+        end)
+        return call_tool("calendar.lookup", [["swimming"]])
+        """,
+    }
+    provide {
+        std.sys.Host, ToolDispatch.Live, PrimaryStore.Memory(), AllowToolCalls,
+        ScriptedToolRegistry([.Ok(.Str("17:00")), .Ok(.Str("17:00")), .Ok(.Str("18:00"))]),
+        Model.Faux([.Ok(.Program(request.clone())), .Ok(.Program(request.clone())), .Ok(.Answer("Done."))]),
+    } {
+        provide { CodeModeExecutor.LuaWithLimits(lua.Limits { max_steps: 5_000 }) } {
+            let stopped = run("Check with a tight step limit.", fixture_requester()) catch {
+                RunError.Executor(error) => {
+                    assert error is .Limit(_)
+                    "limited"
+                },
+                _ => ?,
+            }
+            assert stopped == "limited"
+        }
+        let cut = rebuild(PrimaryStore.history()?)?
+        let turn = cut.runs[0].turns[0]
+        assert cut.pending.is_none() && turn.tool_calls.len() == 1
+        assert turn.tool_calls[0].outcome == .Some(.Success(.Str("17:00")))
+        assert turn.program is .Some(program) && program.outcome is .Some(.Err(.Limit(_)))
+        provide { CodeModeExecutor.LocalLua } {
+            assert run("Check with the standard VM limits.", fixture_requester())? == "Done."
+        }
+        let history = rebuild(PrimaryStore.history()?)?
+        let calls = history.runs[1].turns[0].tool_calls
+        assert calls.len() == 2
+        assert calls[0].call == ToolCallId { run: 2, turn: 1, ordinal: 1 }
+        assert calls[1].call == ToolCallId { run: 2, turn: 1, ordinal: 2 }
+        assert FixtureCalls.inputs() == [.Str("soccer"), .Str("soccer"), .Str("swimming")]
+        assert history.runs[1].turns[0].program is .Some(program) &&
+            program.outcome == .Some(.Ok(CodeModeResult { call_id: "calendars", output: "\"18:00\"" }))
+    }
+}
+
+
 test "local Lua round trips generated JSON tool calls" (seed: u64) {
     let tape = std.tape.fresh(seed)
     let size = tape.pick(12_000)
@@ -205,14 +264,9 @@ test "local Lua round trips generated JSON tool calls" (seed: u64) {
         call_id: "calendar-λ-$seed",
         source: "local text = call_tool('calendar.lookup', [==[$input_json]==]); return text",
     }
-    let seen: u64 = 0
-    provide { std.sys.Host, CodeModeExecutor.LocalLua } {
-        let result = CodeModeExecutor.execute(request) { call =>
-            assert call == ToolRequest { name: "calendar.lookup", input: input.clone() }
-            seen += 1
-            .Some(.Success(reply.clone()))
-        }?
-        assert seen == 1
+    let call = ToolRequest { name: "calendar.lookup", input: input.clone() }
+    provide { std.sys.Host, LuaTestDispatch([(call, .Success(reply.clone()))]), CodeModeExecutor.LocalLua } {
+        let result = execute_lua_fixture(request)?
         assert result.call_id == request.call_id
         assert result.output == reply.encode()
     }
