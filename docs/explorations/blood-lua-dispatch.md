@@ -20,6 +20,8 @@ To repeat the check, register `tool` and evaluate `tool(); local ok, v = pcall(t
 
 ## Decision needed
 
+The [sandbox adapter comparison](sandbox-adapters.md) traces the same boundary through BloodJS and Cloudflare, including local approval and replay checks.
+
 One option is to install Oil’s dispatch service alongside the executor and let the loop pass a borrowed handle for each program in place of the callback. Oil would own the conversation, journal position and stop reason behind the handle. The executor would pass it back when requesting a tool. This changes the executor interface and wiring. The real dispatcher still needs a shared contract test.
 
 Another option is to retain the inline callback contract and wait for a Blood Lua API that accepts an inline host callback. The current `lua.Host` layer takes storable state and the published package API offers no inline host callback entry point. No change to the executor boundary was adopted in this experiment.
