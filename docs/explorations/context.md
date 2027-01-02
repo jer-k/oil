@@ -25,6 +25,10 @@ One option is for the application to assemble every request. Another is for Oil 
 
 Try a restart between the two calls. The stored calendar result still says 6 pm, but the parent has lost access to the calendar. Which inputs should be rebuilt? A summary derived from the calendar deserves the same scrutiny as the original result.
 
+## Observed compactions
+
+The [Oil design conversation](conversation-history/README.md) records seven compactions. At two boundaries a new user message was already visible to the host and entered the provider log after the replacement. Use [those orderings](conversation-history/README.md#two-orders-for-one-message) to test recovery with pending input.
+
 ## Research to pick up later
 
 Source review on 2026-12-30. For each project, trace one conversation from the last request before compaction through the first request after a restart. Compare the stored transcript, what the user sees and the actual model input. Record the revision, model, settings, trigger and any differences. The links below are starting points. We haven't run these comparisons.
