@@ -1,5 +1,23 @@
 namespace oil.agent
 
+priv fn fixture_requester() -> RequesterId {
+    RequesterId { value: "fixture-requester" }
+}
+
+priv layer ApplicationAuthorization.AllowFixture: ApplicationAuthorization {
+    fn check(requester: RequesterId, definition: ToolDefinition, input: std.json.Value) -> PolicyDecision {
+        .Allow
+    }
+}
+
+priv layer AgentPermissions.AllowFixture: AgentPermissions {
+    fn check(requester: RequesterId, definition: ToolDefinition, input: std.json.Value) -> PolicyDecision {
+        .Allow
+    }
+}
+
+priv layer AllowToolCalls = { ApplicationAuthorization.AllowFixture, AgentPermissions.AllowFixture }
+
 priv service ExecutorCalls {
     fn programs() -> Vec<CodeModeRequest>
 }
@@ -76,22 +94,22 @@ priv fn attempt(run: u64, turn: u64, step: StepKind) -> AttemptId {
 test "direct answers finish and a later run uses the same conversation" {
     provide {
         PrimaryStore.Memory(),
-        ToolRegistry.Empty,
+        ToolRegistry.Empty, AllowToolCalls,
         Model.Faux([.Ok(.Answer("Make pasta.")), .Ok(.Answer("We have tomatoes."))]),
         Model.CheckIntent,
         CodeModeExecutor.Script([]),
     } {
-        assert run("What should we cook?")? == "Make pasta."
-        assert run("Do we have sauce?")? == "We have tomatoes."
+        assert run("What should we cook?", fixture_requester())? == "Make pasta."
+        assert run("Do we have sauce?", fixture_requester())? == "We have tomatoes."
         assert ExecutorCalls.programs().is_empty()
         let history = PrimaryStore.history()?
         let first = attempt(1, 1, .Inference)
         let second = attempt(2, 1, .Inference)
         let expected: Vec<RunEvent> = [
-            .RunStarted("What should we cook?"),
+            .RunStarted("What should we cook?", fixture_requester()),
             .InferenceStarted(first),
             .InferenceFinished(first, .Ok(.Answer("Make pasta."))),
-            .RunStarted("Do we have sauce?"),
+            .RunStarted("Do we have sauce?", fixture_requester()),
             .InferenceStarted(second),
             .InferenceFinished(second, .Ok(.Answer("We have tomatoes."))),
         ]
@@ -118,7 +136,7 @@ test "loop records generated program turns in order and continues with matching 
     let programs: Vec<CodeModeRequest> = []
     let transcript: Vec<ModelMessage> = [.User(prompt.clone())]
     let requests: Vec<Vec<ModelMessage>> = []
-    let events: Vec<RunEvent> = [.RunStarted(prompt.clone())]
+    let events: Vec<RunEvent> = [.RunStarted(prompt.clone(), fixture_requester())]
 
     for index in 0..count {
         let program = CodeModeRequest {
@@ -151,13 +169,13 @@ test "loop records generated program turns in order and continues with matching 
 
     provide {
         PrimaryStore.Memory(),
-        ToolRegistry.Empty,
+        ToolRegistry.Empty, AllowToolCalls,
         Model.Faux(move model),
         Model.CheckIntent,
         CodeModeExecutor.Script(move executor),
         CodeModeExecutor.CheckIntent,
     } {
-        assert run(prompt)? == answer
+        assert run(prompt, fixture_requester())? == answer
         let history = PrimaryStore.history()?
         assert history == events
         let conversation = rebuild(history)?
@@ -192,7 +210,7 @@ test "failure at each append stops the loop at the committed prefix" {
     let execution = attempt(1, 1, .Program)
     let second = attempt(1, 2, .Inference)
     let events: Vec<RunEvent> = [
-        .RunStarted(question.clone()),
+        .RunStarted(question.clone(), fixture_requester()),
         .InferenceStarted(first),
         .InferenceFinished(first, .Ok(.Program(program.clone()))),
         .ProgramStarted(execution),
@@ -215,12 +233,12 @@ test "failure at each append stops the loop at the committed prefix" {
     for position in 0..events.len() {
         provide {
             PrimaryStore.Memory(),
-            ToolRegistry.Empty,
+            ToolRegistry.Empty, AllowToolCalls,
             FailAppendAt(position),
             Model.Faux([.Ok(.Program(program.clone())), .Ok(.Answer("Soccer starts at 17:00."))]),
             CodeModeExecutor.Script([.Ok(result.clone())]),
         } {
-            let stopped = run(question) catch {
+            let stopped = run(question, fixture_requester()) catch {
                 StoreError.Unavailable(message) => {
                     assert message == "Injected append failure at $position"
                     "append failed"
@@ -244,7 +262,7 @@ test "failure at each append stops the loop at the committed prefix" {
             }
             assert rebuild(history)? == snapshot
             if position > 0 {
-                let blocked = run("Should we make pasta?") catch {
+                let blocked = run("Should we make pasta?", fixture_requester()) catch {
                     RunError.UnfinishedRun => "unfinished",
                     _ => ?,
                 }
@@ -260,11 +278,11 @@ test "failure at each append stops the loop at the committed prefix" {
 test "model failure commits an explicit outcome and ends the run" {
     provide {
         PrimaryStore.Memory(),
-        ToolRegistry.Empty,
+        ToolRegistry.Empty, AllowToolCalls,
         Model.Faux([.Err("Model unavailable")]),
         CodeModeExecutor.Script([]),
     } {
-        let reported = run("When does soccer start?") catch {
+        let reported = run("When does soccer start?", fixture_requester()) catch {
             RunError.Model(error) => {
                 assert error == .Provider("Model unavailable")
                 "model failed"
@@ -287,11 +305,11 @@ test "executor failure commits an explicit outcome and a later run sends complet
     let program = CodeModeRequest { call_id: "soccer", source: "calendar.lookup('soccer')" }
     provide {
         PrimaryStore.Memory(),
-        ToolRegistry.Empty,
+        ToolRegistry.Empty, AllowToolCalls,
         Model.Faux([.Ok(.Program(program.clone())), .Ok(.Answer("Make pasta."))]),
         CodeModeExecutor.Script([.Err(.Execution("Calendar unavailable"))]),
     } {
-        let reported = run("When does soccer start?") catch {
+        let reported = run("When does soccer start?", fixture_requester()) catch {
             RunError.Executor(error) => {
                 assert error == .Execution("Calendar unavailable")
                 "execution failed"
@@ -310,7 +328,7 @@ test "executor failure commits an explicit outcome and a later run sends complet
         })
         assert FauxModel.requests().len() == 1
         assert ExecutorCalls.programs() == [program.clone()]
-        assert run("What should we cook?")? == "Make pasta."
+        assert run("What should we cook?", fixture_requester())? == "Make pasta."
         assert FauxModel.requests()[1] == [.User("When does soccer start?"), .User("What should we cook?")]
         assert ExecutorCalls.programs() == [program.clone()]
     }
@@ -320,11 +338,11 @@ test "a mismatched executor result leaves its original intent uncertain" {
     let program = CodeModeRequest { call_id: "soccer", source: "calendar.lookup('soccer')" }
     provide {
         PrimaryStore.Memory(),
-        ToolRegistry.Empty,
+        ToolRegistry.Empty, AllowToolCalls,
         Model.Faux([.Ok(.Program(program.clone())), .Ok(.Answer("Soccer starts at 17:00."))]),
         CodeModeExecutor.Script([.Ok(CodeModeResult { call_id: "swimming", output: "17:00" })]),
     } {
-        let reported = run("When does soccer start?") catch {
+        let reported = run("When does soccer start?", fixture_requester()) catch {
             HistoryError.MismatchedProgramResult => "different call ID",
             _ => ?,
         }

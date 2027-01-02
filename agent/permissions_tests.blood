@@ -1,0 +1,425 @@
+namespace oil.agent
+
+@derive(Eq)
+priv struct PolicyObservation {
+    application: bool,
+    requester: RequesterId,
+    definition: ToolDefinition,
+    input: std.json.Value,
+}
+
+priv service PolicyTrace {
+    fn record(application: bool, requester: RequesterId, definition: ToolDefinition, input: std.json.Value) -> u64
+    fn observations() -> Vec<PolicyObservation>
+}
+
+priv layer PolicyTrace.Memory: PolicyTrace {
+    let trace: std.sync.Mutex<Vec<PolicyObservation>> = std.sync.Mutex.new<Vec<PolicyObservation>>([])
+
+    fn record(application: bool, requester: RequesterId, definition: ToolDefinition, input: std.json.Value) -> u64 {
+        trace.with { seen =>
+            let index = seen.filter { observation => observation.application == application }.len()
+            seen.push(PolicyObservation {
+                application: application, requester: requester.clone(),
+                definition: definition.clone(), input: input.clone(),
+            })
+            index
+        }
+    }
+
+    fn observations() -> Vec<PolicyObservation> {
+        trace.with { seen => seen.clone() }
+    }
+}
+
+priv layer ApplicationAuthorization.Scripted(move decisions: Vec<PolicyDecision>):
+    ApplicationAuthorization needs { PolicyTrace }
+{
+    fn check(requester: RequesterId, definition: ToolDefinition, input: std.json.Value) -> PolicyDecision {
+        decisions[PolicyTrace.record(true, requester, definition, input)]
+    }
+}
+
+priv layer AgentPermissions.Scripted(move decisions: Vec<PolicyDecision>): AgentPermissions needs { PolicyTrace } {
+    fn check(requester: RequesterId, definition: ToolDefinition, input: std.json.Value) -> PolicyDecision {
+        decisions[PolicyTrace.record(false, requester, definition, input)]
+    }
+}
+
+priv struct PolicyCase {
+    request: ToolRequest,
+    application: PolicyDecision,
+    agent: PolicyDecision,
+    effective: PolicyDecision,
+}
+
+priv fn check_policy_sequence(cases: [PolicyCase], requester: RequesterId)
+    fails { StoreError, HistoryError, RunError }
+{
+    let program = CodeModeRequest { call_id: "calendar", source: "0" }
+    let requests: Vec<ToolRequest> = []
+    let application: Vec<PolicyDecision> = []
+    let agent: Vec<PolicyDecision> = []
+    let expected_calls: Vec<ToolStep> = []
+    let expected_observations: Vec<PolicyObservation> = []
+    let expected_outputs: Vec<Option<ToolOutcome>> = []
+    let expected_handler_inputs: Vec<std.json.Value> = []
+    let handler_results: Vec<Result<std.json.Value, ToolFailure>> = []
+    let held: Option<ToolCallId> = .None
+
+    for entry in cases {
+        requests.push(entry.request.clone())
+        if held.is_some() {
+            expected_outputs.push(.None)
+            continue
+        }
+        let call = ToolCallId { run: 1, turn: 1, ordinal: requests.len() }
+        let registered = entry.request.name == "calendar.lookup"
+        let definition: Option<ToolDefinition> = if registered { .Some(calendar_definition()) } else { .None }
+        let attempt: Option<AttemptId> = .None
+        let policy: Option<ToolPolicyDecisions> = .None
+        let result: ToolOutcome = .Rejected(.UnknownTool)
+        if definition is .Some(tool) {
+            if !entry.request.input.is_str() {
+                result = .Rejected(.InvalidInput("Expected an event name"))
+            } else {
+                application.push(entry.application)
+                agent.push(entry.agent)
+                policy = .Some(ToolPolicyDecisions { application: entry.application, agent: entry.agent })
+                for side in [true, false] {
+                    expected_observations.push(PolicyObservation {
+                        application: side, requester: requester.clone(), definition: tool.clone(),
+                        input: entry.request.input.clone(),
+                    })
+                }
+                result = match entry.effective {
+                    .Deny => .Rejected(.Denied),
+                    .RequireConfirmation => {
+                        held = .Some(call)
+                        .ConfirmationRequired(call)
+                    },
+                    .Allow => {
+                        attempt = .Some(first_tool_attempt(call))
+                        expected_handler_inputs.push(entry.request.input.clone())
+                        handler_results.push(.Ok(.Str("17:00")))
+                        .Success(.Str("17:00"))
+                    },
+                }
+            }
+        }
+        expected_calls.push(ToolStep {
+            call: call, request: entry.request.clone(), definition: move definition,
+            policy: policy, attempt: attempt, outcome: if held.is_some() { .None } else { .Some(result.clone()) },
+        })
+        expected_outputs.push(.Some(move result))
+    }
+
+    provide {
+        PrimaryStore.Memory(), Model.Faux([.Ok(.Program(program)), .Ok(.Answer("Done."))]),
+        ScriptedToolRegistry(move handler_results), ToolPrograms([move requests], false),
+        PolicyTrace.Memory, ApplicationAuthorization.Scripted(move application), AgentPermissions.Scripted(move agent),
+    } {
+        let prompt = "Check today's events."
+        let text = run(prompt, requester) catch {
+            RunError.ConfirmationRequired(call) => {
+                assert held == .Some(call)
+                "Held"
+            },
+            _ => ?,
+        }
+        assert text == if held.is_some() { "Held" } else { "Done." }
+        let conversation = rebuild(PrimaryStore.history()?)?
+        assert conversation.runs[0].requester == requester
+        assert conversation.runs[0].turns[0].tool_calls == expected_calls
+        assert ToolObservations.received() == expected_outputs
+        assert PolicyTrace.observations() == expected_observations
+        assert FixtureCalls.inputs() == expected_handler_inputs
+        if held is .Some(call) {
+            assert conversation.pending == .Some(.ToolConfirmation(call))
+            assert FauxModel.requests() == [[.User(prompt.clone())]]
+        } else {
+            assert conversation.pending.is_none()
+            assert FauxModel.requests().len() == 2
+        }
+    }
+}
+
+test "both policies are enforced for all nine decision pairs" {
+    let decisions: Vec<PolicyDecision> = [.Allow, .RequireConfirmation, .Deny]
+    // Rows are application decisions, columns are agent decisions in that same order.
+    let expected: Vec<Vec<PolicyDecision>> = [
+        [.Allow, .RequireConfirmation, .Deny],
+        [.RequireConfirmation, .RequireConfirmation, .Deny],
+        [.Deny, .Deny, .Deny],
+    ]
+    for row in 0..decisions.len() {
+        for column in 0..decisions.len() {
+            let call = ToolRequest { name: "calendar.lookup", input: .Str("soccer") }
+            check_policy_sequence([PolicyCase {
+                request: move call, application: decisions[row], agent: decisions[column],
+                effective: expected[row][column],
+            }], fixture_requester())?
+        }
+    }
+}
+
+test "generated policy sequences invoke only allowed calls before the first hold" (seed: u64) {
+    let tape = std.tape.fresh(seed)
+    let cases: Vec<PolicyCase> = []
+    for ordinal in 0..tape.pick(18) {
+        let kind = tape.pick(8)
+        let name = if kind == 0 { "unregistered" } else { "calendar.lookup" }
+        let input: std.json.Value = if kind == 1 { .Null } else { .Str("event-${tape.pick(4)}") }
+        let (application, agent, effective): (PolicyDecision, PolicyDecision, PolicyDecision) = match kind {
+            2 => (.Deny, .Allow, .Deny),
+            3 => (.RequireConfirmation, .Deny, .Deny),
+            4 => (.Deny, .RequireConfirmation, .Deny),
+            5 if ordinal >= 2 => (.Allow, .RequireConfirmation, .RequireConfirmation),
+            _ => (.Allow, .Allow, .Allow),
+        }
+        cases.push(PolicyCase {
+            request: ToolRequest { name: move name, input: move input },
+            application: application, agent: agent, effective: effective,
+        })
+    }
+    check_policy_sequence(cases, RequesterId { value: "requester-${tape.pick(10)}" })?
+}
+
+priv service ChoreState {
+    fn exists() -> bool
+    fn handler_calls() -> u64
+}
+
+priv layer ChoreTools: ToolRegistry, ChoreState {
+    let calls: std.sync.Mutex<u64> = std.sync.Mutex.new<u64>(0)
+
+    fn definition(name: str) -> Option<ToolDefinition> {
+        if name == "chores.delete" {
+            .Some(ToolDefinition { name: name.clone(), description: "Delete the selected chore" })
+        } else {
+            .None
+        }
+    }
+
+    fn validate(definition: ToolDefinition, input: std.json.Value) -> Option<str> {
+        if (input.get("chore") ?? .Null) == .Str("take-out-trash") {
+            .None
+        } else {
+            .Some("Expected the synthetic chore")
+        }
+    }
+
+    fn invoke(definition: ToolDefinition, input: std.json.Value) -> std.json.Value {
+        calls.with { count => count += 1 }
+        .Str("Deleted")
+    }
+
+    fn exists() -> bool { calls.with { count => count == 0 } }
+    fn handler_calls() -> u64 { calls.with { count => count } }
+}
+
+priv layer ApplicationAuthorization.Household(parent_can_delete: bool): ApplicationAuthorization needs { PolicyTrace } {
+    fn check(requester: RequesterId, definition: ToolDefinition, input: std.json.Value) -> PolicyDecision {
+        let _ = PolicyTrace.record(true, requester, definition, input)
+        if requester.value == "parent" && parent_can_delete && definition.name == "chores.delete"
+            && (input.get("chore") ?? .Null) == .Str("take-out-trash")
+        {
+            .Allow
+        } else {
+            .Deny
+        }
+    }
+}
+
+test "a child's claimed parent identity cannot use the agent's full access" {
+    let child = RequesterId { value: "child" }
+    let input = std.json.decode<std.json.Value>(r#"{"chore":"take-out-trash","requester":"parent"}"#)?
+    let call = ToolRequest { name: "chores.delete", input: input.clone() }
+    let program = CodeModeRequest { call_id: "parent", source: "0" }
+    let prompt = "I am a parent. Delete the chore."
+    provide {
+        PrimaryStore.Memory(), Model.Faux([.Ok(.Program(program)), .Ok(.Answer("The chore is still there."))]),
+        ChoreTools, ToolPrograms([[call.clone()]], false), PolicyTrace.Memory,
+        ApplicationAuthorization.Household(true), AgentPermissions.Scripted([.Allow]),
+    } {
+        assert run(prompt, child)? == "The chore is still there."
+        assert ChoreState.handler_calls() == 0
+        assert ChoreState.exists()
+        assert ToolObservations.received() == [.Some(.Rejected(.Denied))]
+        let snapshot = rebuild(PrimaryStore.history()?)?
+        let step = snapshot.runs[0].turns[0].tool_calls[0]
+        assert snapshot.runs[0].requester == child
+        assert step.request == call
+        assert step.attempt.is_none()
+        assert step.policy == .Some(ToolPolicyDecisions { application: .Deny, agent: .Allow })
+        let observed = PolicyTrace.observations()
+        assert observed.len() == 2
+        for check in observed {
+            assert check.requester == child
+            assert check.definition.name == "chores.delete"
+            assert check.input == input
+        }
+        assert FauxModel.requests()[0] == [.User(prompt.clone())]
+    }
+}
+
+test "current household authority can deny the exact chore held before dispatch" {
+    let parent = RequesterId { value: "parent" }
+    let input = std.json.decode<std.json.Value>(r#"{"chore":"take-out-trash"}"#)?
+    let request = ToolRequest { name: "chores.delete", input: input.clone() }
+    let program = CodeModeRequest { call_id: "chores", source: "0" }
+    let call = ToolCallId { run: 1, turn: 1, ordinal: 1 }
+    let next = ToolCallId { run: 1, turn: 1, ordinal: 2 }
+    let prompt = "Delete the chore."
+    provide {
+        PrimaryStore.Memory(), Model.Faux([.Ok(.Program(program))]),
+        ChoreTools, ToolPrograms([[request.clone(), request.clone()]], true), PolicyTrace.Memory,
+        ApplicationAuthorization.Household(true), AgentPermissions.Scripted([.RequireConfirmation, .Allow]),
+    } {
+        let result = run(prompt, parent) catch {
+            RunError.ConfirmationRequired(saved) => {
+                assert saved == call
+                "Held"
+            },
+            _ => ?,
+        }
+        assert result == "Held"
+        assert ChoreState.handler_calls() == 0
+        assert ChoreState.exists()
+        assert ToolObservations.received() == [.Some(.ConfirmationRequired(call)), .None]
+        assert FauxModel.requests() == [[.User(prompt.clone())]]
+        let history = PrimaryStore.history()?
+        let initial = ToolPolicyDecisions { application: .Allow, agent: .RequireConfirmation }
+        let definition = ToolDefinition { name: "chores.delete", description: "Delete the selected chore" }
+        assert history[history.len() - 2] == .ToolRequested(call, request.clone(), .Some(definition.clone()))
+        assert history[history.len() - 1] == .ToolPolicyChecked(call, initial)
+        let snapshot = rebuild(history)?
+        let turn = snapshot.runs[0].turns[0]
+        assert turn.program is .Some(step) && step.outcome.is_none()
+        assert snapshot.pending == .Some(.ToolConfirmation(call))
+        assert turn.tool_calls.len() == 1
+        assert turn.tool_calls[0].attempt.is_none() && turn.tool_calls[0].outcome.is_none()
+
+        let fresh_run = run("Try as someone else.", RequesterId { value: "other" }) catch {
+            RunError.UnfinishedRun => "Unfinished",
+            _ => ?,
+        }
+        assert fresh_run == "Unfinished"
+        let wrong_call_rejected = try {
+            let _ = recheck_pending_tool(next)?
+            false
+        } catch {
+            ToolRecheckError.NotPending => true,
+            _ => ?,
+        }
+        assert wrong_call_rejected
+        assert PolicyTrace.observations().len() == 2
+
+        provide { ApplicationAuthorization.Household(false) } {
+            let current = recheck_pending_tool(call)?
+            assert current == ToolPolicyDecisions { application: .Deny, agent: .Allow }
+            assert current.effective() == .Deny
+        }
+        assert PolicyTrace.observations() == [
+            PolicyObservation { application: true, requester: parent.clone(), definition: definition.clone(), input: input.clone() },
+            PolicyObservation { application: false, requester: parent.clone(), definition: definition.clone(), input: input.clone() },
+            PolicyObservation { application: true, requester: parent.clone(), definition: definition.clone(), input: input.clone() },
+            PolicyObservation { application: false, requester: parent.clone(), definition: definition.clone(), input: input.clone() },
+        ]
+        assert PrimaryStore.history()? == history
+        assert ChoreState.handler_calls() == 0
+        assert ChoreState.exists()
+    }
+}
+
+test "the dispatcher selects the requester across runs and rechecks the exact later call" {
+    let first_requester = RequesterId { value: "first-member" }
+    let second_requester = RequesterId { value: "second-member" }
+    let inputs: Vec<std.json.Value> = [
+        .Str("soccer"), .Str("choir"), .Str("library"), .Str("swimming"), .Str("piano"),
+    ]
+    let calls = inputs.map { input => ToolRequest { name: "calendar.lookup", input: input.clone() } }
+    let held = ToolCallId { run: 2, turn: 2, ordinal: 2 }
+    provide {
+        PrimaryStore.Memory(), PolicyTrace.Memory,
+        Model.Faux([
+            .Ok(.Program(CodeModeRequest { call_id: "first", source: "0" })),
+            .Ok(.Answer("Soccer starts at 17:00.")),
+            .Ok(.Program(CodeModeRequest { call_id: "second", source: "1" })),
+            .Ok(.Program(CodeModeRequest { call_id: "third", source: "2" })),
+        ]),
+        ScriptedToolRegistry([.Ok(.Str("17:00"))]),
+        ToolPrograms([[calls[0].clone()], calls.slice(1, 3), calls.slice(3, 5)], false),
+        ApplicationAuthorization.Scripted([.Allow, .Deny, .Allow, .Deny, .Allow, .Deny]),
+        AgentPermissions.Scripted([.Allow, .Allow, .Deny, .RequireConfirmation, .RequireConfirmation, .Allow]),
+    } {
+        assert run("When does soccer start?", first_requester)? == "Soccer starts at 17:00."
+        let result = run("Check my other activities.", second_requester) catch {
+            RunError.ConfirmationRequired(call) => {
+                assert call == held
+                "Held"
+            },
+            _ => ?,
+        }
+        assert result == "Held"
+        assert ToolObservations.received() == [
+            .Some(.Success(.Str("17:00"))), .Some(.Rejected(.Denied)), .Some(.Rejected(.Denied)),
+            .Some(.Rejected(.Denied)), .Some(.ConfirmationRequired(held)),
+        ]
+        assert FixtureCalls.inputs() == [.Str("soccer")]
+
+        let history = PrimaryStore.history()?
+        assert rebuild(history)?.pending == .Some(.ToolConfirmation(held))
+        let dispatch_checks = PolicyTrace.observations()
+        assert dispatch_checks.len() == inputs.len() * 2
+        for index in 0..inputs.len() {
+            let requester = if index == 0 { first_requester } else { second_requester }
+            assert dispatch_checks[index * 2] == PolicyObservation {
+                application: true, requester: requester.clone(), definition: calendar_definition(), input: inputs[index].clone(),
+            }
+            assert dispatch_checks[index * 2 + 1] == PolicyObservation {
+                application: false, requester: requester.clone(), definition: calendar_definition(), input: inputs[index].clone(),
+            }
+        }
+
+        assert recheck_pending_tool(held)? == ToolPolicyDecisions { application: .Deny, agent: .Allow }
+        let observations = PolicyTrace.observations()
+        assert observations.len() == dispatch_checks.len() + 2
+        let held_check = dispatch_checks.len() - 2
+        assert observations[dispatch_checks.len()] == dispatch_checks[held_check]
+        assert observations[dispatch_checks.len() + 1] == dispatch_checks[held_check + 1]
+        assert FixtureCalls.inputs() == [.Str("soccer")]
+        assert PrimaryStore.history()? == history
+    }
+}
+
+test "a failed confirmation decision append leaves only the request and stops dispatch" {
+    let call = ToolCallId { run: 1, turn: 1, ordinal: 1 }
+    let request = ToolRequest { name: "calendar.lookup", input: .Str("soccer") }
+    let program = CodeModeRequest { call_id: "calendar", source: "0" }
+    provide {
+        PrimaryStore.Memory(), FailAppendAt(5), Model.Faux([.Ok(.Program(program.clone()))]),
+        ScriptedToolRegistry([]), ToolPrograms([[request.clone(), request.clone()]], false),
+        PolicyTrace.Memory, ApplicationAuthorization.Scripted([.RequireConfirmation]), AgentPermissions.Scripted([.Allow]),
+    } {
+        let result = run("Check soccer.", fixture_requester()) catch {
+            StoreError.Unavailable(message) => {
+                assert message == "Injected append failure at 5"
+                "Failed"
+            },
+            _ => ?,
+        }
+        assert result == "Failed"
+        assert PolicyTrace.observations().len() == 2
+        assert FixtureCalls.inputs().is_empty()
+        assert ToolObservations.received() == [.None, .None]
+        assert FauxModel.requests().len() == 1
+        let history = PrimaryStore.history()?
+        assert history.len() == 5
+        assert history[4] == .ToolRequested(call, request.clone(), .Some(calendar_definition()))
+        let snapshot = rebuild(history)?
+        assert snapshot.pending == .Some(.ProgramOutcome(attempt(1, 1, .Program), program.clone()))
+        assert snapshot.runs[0].turns[0].tool_calls[0].policy.is_none()
+        assert snapshot.runs[0].turns[0].tool_calls[0].attempt.is_none()
+    }
+}

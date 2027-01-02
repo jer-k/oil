@@ -1,0 +1,71 @@
+namespace oil.agent
+
+/// An opaque requester identifier supplied by the trusted application at run entry.
+@derive(Eq)
+pub struct RequesterId {
+    pub value: str,
+}
+
+@derive(Copy, Eq)
+pub enum PolicyDecision {
+    Allow,
+    Deny,
+    RequireConfirmation,
+}
+
+@derive(Copy, Eq)
+pub struct ToolPolicyDecisions {
+    pub application: PolicyDecision,
+    pub agent: PolicyDecision,
+}
+
+pub fn ToolPolicyDecisions.effective(decisions: ToolPolicyDecisions) -> PolicyDecision {
+    if decisions.application == .Deny || decisions.agent == .Deny {
+        return .Deny
+    }
+    if decisions.application == .RequireConfirmation || decisions.agent == .RequireConfirmation {
+        return .RequireConfirmation
+    }
+    .Allow
+}
+
+/// Checks the requester's current authority using the registered definition and validated input.
+pub service ApplicationAuthorization {
+    fn check(requester: RequesterId, definition: ToolDefinition, input: std.json.Value) -> PolicyDecision
+}
+
+/// Checks what the agent may do for the requester with this validated call.
+pub service AgentPermissions {
+    fn check(requester: RequesterId, definition: ToolDefinition, input: std.json.Value) -> PolicyDecision
+}
+
+priv fn check_tool_policy(requester: RequesterId, definition: ToolDefinition, input: std.json.Value)
+    -> ToolPolicyDecisions needs { ApplicationAuthorization, AgentPermissions }
+{
+    ToolPolicyDecisions {
+        application: ApplicationAuthorization.check(requester, definition, input),
+        agent: AgentPermissions.check(requester, definition, input),
+    }
+}
+
+@derive(Copy, Eq)
+pub enum ToolRecheckError {
+    NotPending,
+}
+
+/// Assesses the exact held call with the currently supplied policies.
+/// This leaves the journal and the pending call intact. The caller gets a fresh
+/// assessment for use at a future dispatch boundary, without granting approval.
+pub fn recheck_pending_tool(call: ToolCallId) -> ToolPolicyDecisions
+    needs { PrimaryStore, ApplicationAuthorization, AgentPermissions }
+    fails { StoreError, HistoryError, ToolRecheckError }
+{
+    let conversation = rebuild(PrimaryStore.history()?)?
+    if conversation.pending != .Some(.ToolConfirmation(call)) {
+        fail .NotPending
+    }
+    let run = conversation.runs[call.run - 1]
+    let step = run.turns[call.turn - 1].tool_calls[call.ordinal - 1]
+    let .Some(definition) = step.definition else { fail HistoryError.InvalidTransition }
+    check_tool_policy(run.requester, definition, step.request.input)
+}

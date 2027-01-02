@@ -8,7 +8,7 @@ priv fn calendar_definition() -> ToolDefinition {
     ToolDefinition { name: "calendar.lookup", description: "Find a calendar entry" }
 }
 
-priv layer ToolRegistry.Scripted(move outcomes: Vec<Result<std.json.Value, ToolFailure>>):
+priv layer ScriptedToolRegistry(move outcomes: Vec<Result<std.json.Value, ToolFailure>>):
     ToolRegistry, FixtureCalls needs { PrimaryStore }
 {
     let calls: std.sync.Mutex<Vec<std.json.Value>> = std.sync.Mutex.new<Vec<std.json.Value>>([])
@@ -34,11 +34,16 @@ priv layer ToolRegistry.Scripted(move outcomes: Vec<Result<std.json.Value, ToolF
             assert false
             fail ToolFailure { code: "unrecorded", message: "Missing committed attempt" }
         }
-        let .ToolRequested(call, request, registered) = history[history.len() - 2] else {
+        let .ToolPolicyChecked(checked, decisions) = history[history.len() - 2] else {
+            assert false
+            fail ToolFailure { code: "unrecorded", message: "Missing committed policy decisions" }
+        }
+        let .ToolRequested(call, request, registered) = history[history.len() - 3] else {
             assert false
             fail ToolFailure { code: "unrecorded", message: "Missing committed request" }
         }
         assert id == first_tool_attempt(call)
+        assert checked == call && decisions.effective() == .Allow
         assert request == ToolRequest { name: definition.name.clone(), input: input.clone() }
         assert registered == .Some(definition.clone())
 
@@ -62,7 +67,7 @@ priv service ToolObservations {
     fn received() -> Vec<Option<ToolOutcome>>
 }
 
-priv layer CodeModeExecutor.ToolPrograms(move programs: Vec<Vec<ToolRequest>>, fail_program: bool):
+priv layer ToolPrograms(move programs: Vec<Vec<ToolRequest>>, fail_program: bool):
     CodeModeExecutor, ToolObservations
 {
     let received: std.sync.Mutex<Vec<Option<ToolOutcome>>> = std.sync.Mutex.new<Vec<Option<ToolOutcome>>>([])
@@ -139,6 +144,7 @@ test "generated nested calls keep identity and route each outcome through its ow
             steps.push(ToolStep {
                 call: id, request: move request,
                 definition: if choice == 0 { .None } else { .Some(calendar_definition()) },
+                policy: if choice < 2 { .None } else { .Some(ToolPolicyDecisions { application: .Allow, agent: .Allow }) },
                 attempt: attempt, outcome: .Some(outcome),
             })
         }
@@ -147,11 +153,11 @@ test "generated nested calls keep identity and route each outcome through its ow
     }
 
     provide {
-        PrimaryStore.Memory(), Model.Faux(move responses), ToolRegistry.Scripted(move fixtures),
-        CodeModeExecutor.ToolPrograms(move source, false),
+        PrimaryStore.Memory(), Model.Faux(move responses), AllowToolCalls, ScriptedToolRegistry(move fixtures),
+        ToolPrograms(move source, false),
     } {
-        assert run("First household")? == "Done."
-        assert run("Second household")? == "Done."
+        assert run("First household", fixture_requester())? == "Done."
+        assert run("Second household", fixture_requester())? == "Done."
         assert ToolObservations.received() == observed
         assert FixtureCalls.inputs() == handler_inputs
 
@@ -185,19 +191,27 @@ test "a failed tool append halts dispatch even when the executor keeps calling" 
     let third_outcome: std.json.Value = .Str("18:00")
     let rejection: ToolRejection = .InvalidInput("Expected an event name")
     let program = attempt(1, 1, .Program)
+    let allow = ToolPolicyDecisions { application: .Allow, agent: .Allow }
+    let first_started: RunEvent = .ToolStarted(first_tool_attempt(first_call))
+    let third_started: RunEvent = .ToolStarted(first_tool_attempt(third_call))
+    let first_finished: RunEvent = .ToolFinished(first_tool_attempt(first_call), .Ok(first_outcome.clone()))
+    let second_rejected: RunEvent = .ToolRejected(second_call, rejection.clone())
+    let third_finished: RunEvent = .ToolFinished(first_tool_attempt(third_call), .Ok(third_outcome.clone()))
     let events: Vec<RunEvent> = [
-        .RunStarted(prompt.clone()),
+        .RunStarted(prompt.clone(), fixture_requester()),
         .InferenceStarted(attempt(1, 1, .Inference)),
         .InferenceFinished(attempt(1, 1, .Inference), .Ok(.Program(request.clone()))),
         .ProgramStarted(program),
         .ToolRequested(first_call, first.clone(), .Some(calendar_definition())),
-        .ToolStarted(first_tool_attempt(first_call)),
-        .ToolFinished(first_tool_attempt(first_call), .Ok(first_outcome.clone())),
+        .ToolPolicyChecked(first_call, allow),
+        first_started.clone(),
+        first_finished.clone(),
         .ToolRequested(second_call, invalid.clone(), .Some(calendar_definition())),
-        .ToolRejected(second_call, rejection.clone()),
+        second_rejected.clone(),
         .ToolRequested(third_call, third.clone(), .Some(calendar_definition())),
-        .ToolStarted(first_tool_attempt(third_call)),
-        .ToolFinished(first_tool_attempt(third_call), .Ok(third_outcome.clone())),
+        .ToolPolicyChecked(third_call, allow),
+        third_started.clone(),
+        third_finished.clone(),
         .ProgramFinished(program, .Ok(CodeModeResult { call_id: "calendar", output: "Program summary" })),
     ]
 
@@ -205,10 +219,10 @@ test "a failed tool append halts dispatch even when the executor keeps calling" 
         provide {
             PrimaryStore.Memory(), FailAppendAt(position),
             Model.Faux([.Ok(.Program(request.clone())), .Ok(.Answer("Done."))]),
-            ToolRegistry.Scripted([.Ok(first_outcome.clone()), .Ok(third_outcome.clone())]),
-            CodeModeExecutor.ToolPrograms([[first.clone(), invalid.clone(), third.clone()]], false),
+            AllowToolCalls, ScriptedToolRegistry([.Ok(first_outcome.clone()), .Ok(third_outcome.clone())]),
+            ToolPrograms([[first.clone(), invalid.clone(), third.clone()]], false),
         } {
-            let stopped = run(prompt) catch {
+            let stopped = run(prompt, fixture_requester()) catch {
                 StoreError.Unavailable(message) => {
                     assert message == "Injected append failure at $position"
                     "append failed"
@@ -220,22 +234,23 @@ test "a failed tool append halts dispatch even when the executor keeps calling" 
             assert history == events.slice(0, position)
             let snapshot = rebuild(history)?
             assert snapshot.pending == .Some(.ProgramOutcome(program, request.clone()))
-            if position == 5 || position == 6 {
+            if history.contains(events[4]) && !history.contains(first_finished) {
                 let step = snapshot.runs[0].turns[0].tool_calls[0]
                 assert step.call == first_call
                 assert step.outcome.is_none()
-                assert step.attempt == if position == 5 { .None } else { .Some(first_tool_attempt(first_call)) }
+                assert step.attempt.is_some() == history.contains(first_started)
+                assert step.policy.is_some() == history.contains(events[5])
             }
             let expected_inputs: Vec<std.json.Value> = []
-            if position > 5 { expected_inputs.push(first.input.clone()) }
-            if position > 10 { expected_inputs.push(third.input.clone()) }
+            if history.contains(first_started) { expected_inputs.push(first.input.clone()) }
+            if history.contains(third_started) { expected_inputs.push(third.input.clone()) }
             assert FixtureCalls.inputs() == expected_inputs
             assert ToolObservations.received() == [
-                if position > 6 { .Some(.Success(first_outcome.clone())) } else { .None },
-                if position > 8 { .Some(.Rejected(rejection.clone())) } else { .None },
-                if position > 11 { .Some(.Success(third_outcome.clone())) } else { .None },
+                if history.contains(first_finished) { .Some(.Success(first_outcome.clone())) } else { .None },
+                if history.contains(second_rejected) { .Some(.Rejected(rejection.clone())) } else { .None },
+                if history.contains(third_finished) { .Some(.Success(third_outcome.clone())) } else { .None },
             ]
-            let blocked = run("Try again.") catch {
+            let blocked = run("Try again.", fixture_requester()) catch {
                 RunError.UnfinishedRun => "unfinished",
                 _ => ?,
             }
@@ -251,12 +266,12 @@ test "an explicit executor failure keeps the completed tool outcome in history" 
     let call = ToolRequest { name: "calendar.lookup", input: .Str("soccer") }
     let failure = ToolFailure { code: "unavailable", message: "Calendar offline" }
     provide {
-        PrimaryStore.Memory(), ToolRegistry.Scripted([.Err(failure.clone())]),
+        PrimaryStore.Memory(), AllowToolCalls, ScriptedToolRegistry([.Err(failure.clone())]),
         Model.Faux([.Ok(.Program(request)), .Ok(.Answer("Done."))]),
-        CodeModeExecutor.ToolPrograms([[call]], true),
+        ToolPrograms([[call]], true),
     } {
         let error: ExecutorError = .Execution("Program stopped after its tool calls")
-        let stopped = run("Check soccer.") catch {
+        let stopped = run("Check soccer.", fixture_requester()) catch {
             RunError.Executor(actual) => {
                 assert actual == error
                 "executor failed"
@@ -270,7 +285,7 @@ test "an explicit executor failure keeps the completed tool outcome in history" 
         assert turn.tool_calls[0].outcome == .Some(.Handler(failure.clone()))
         assert ToolObservations.received() == [.Some(.Handler(failure.clone()))]
         assert snapshot.pending.is_none()
-        assert run("Follow up.")? == "Done."
+        assert run("Follow up.", fixture_requester())? == "Done."
         assert FauxModel.requests()[1] == [.User("Check soccer."), .User("Follow up.")]
     }
 }
@@ -280,7 +295,7 @@ test "bounded nested history rejects incomplete and mismatched transitions" {
     let program = attempt(1, 1, .Program)
     let source = CodeModeRequest { call_id: "calendar", source: "0" }
     let base: Vec<RunEvent> = [
-        .RunStarted("Check soccer."),
+        .RunStarted("Check soccer.", fixture_requester()),
         .InferenceStarted(inference),
         .InferenceFinished(inference, .Ok(.Program(source))),
         .ProgramStarted(program),
@@ -293,6 +308,10 @@ test "bounded nested history rejects incomplete and mismatched transitions" {
     let missing: RunEvent = .ToolRequested(first, unknown_call.clone(), .None)
     let rejected: RunEvent = .ToolRejected(first, .InvalidInput("bad args"))
     let unknown: RunEvent = .ToolRejected(first, .UnknownTool)
+    let allow = ToolPolicyDecisions { application: .Allow, agent: .Allow }
+    let checked: RunEvent = .ToolPolicyChecked(first, allow)
+    let denied: RunEvent = .ToolPolicyChecked(first, ToolPolicyDecisions { application: .Deny, agent: .Allow })
+    let held: RunEvent = .ToolPolicyChecked(first, ToolPolicyDecisions { application: .Allow, agent: .RequireConfirmation })
     let started: RunEvent = .ToolStarted(first_tool_attempt(first))
     let finished: RunEvent = .ToolFinished(first_tool_attempt(first), .Ok(.Str("17:00")))
     let failed: RunEvent = .ToolFinished(first_tool_attempt(first), .Err(
@@ -300,6 +319,7 @@ test "bounded nested history rejects incomplete and mismatched transitions" {
     ))
     let requested_again: RunEvent = .ToolRequested(second, call.clone(), .Some(calendar_definition()))
     let rejected_again: RunEvent = .ToolRejected(second, .InvalidInput("bad args"))
+    let checked_again: RunEvent = .ToolPolicyChecked(second, allow)
     let started_again: RunEvent = .ToolStarted(first_tool_attempt(second))
     let finished_again: RunEvent = .ToolFinished(first_tool_attempt(second), .Ok(.Str("18:00")))
     let completed: RunEvent = .ProgramFinished(program, .Ok(CodeModeResult { call_id: "calendar", output: "Done." }))
@@ -309,6 +329,7 @@ test "bounded nested history rejects incomplete and mismatched transitions" {
         requested.clone(), missing.clone(), rejected.clone(), unknown.clone(), started.clone(),
         finished.clone(), failed.clone(), requested_again.clone(), rejected_again.clone(),
         started_again.clone(), finished_again.clone(), completed.clone(), stopped.clone(),
+        checked.clone(), denied.clone(), held.clone(), checked_again.clone(), .ToolRejected(first, .Denied),
         .ToolRequested(first, unknown_call.clone(), .Some(calendar_definition())),
         .ToolRequested(ToolCallId { run: 2, turn: 1, ordinal: 1 }, call.clone(), .Some(calendar_definition())),
         .ToolRequested(ToolCallId { run: 1, turn: 2, ordinal: 1 }, call.clone(), .Some(calendar_definition())),
@@ -319,16 +340,20 @@ test "bounded nested history rejects incomplete and mismatched transitions" {
     // Each row pairs a reachable suffix with its legal continuations in the alphabet.
     let states: Vec<(Vec<RunEvent>, Vec<RunEvent>)> = [
         ([], [requested.clone(), missing.clone(), completed.clone(), stopped.clone()]),
-        ([requested.clone()], [rejected.clone(), started.clone()]),
+        ([requested.clone()], [rejected.clone(), checked.clone(), denied.clone(), held.clone()]),
         ([missing.clone()], [unknown.clone()]),
         ([requested.clone(), rejected.clone()], [requested_again.clone(), completed.clone(), stopped.clone()]),
         ([missing.clone(), unknown.clone()], [requested_again.clone(), completed.clone(), stopped.clone()]),
-        ([requested.clone(), started.clone()], [finished.clone(), failed.clone()]),
-        ([requested.clone(), started.clone(), finished.clone()], [requested_again.clone(), completed.clone(), stopped.clone()]),
-        ([requested.clone(), started.clone(), failed.clone()], [requested_again.clone(), completed.clone(), stopped.clone()]),
-        ([requested.clone(), started.clone(), finished.clone(), requested_again.clone()], [rejected_again.clone(), started_again.clone()]),
-        ([requested.clone(), started.clone(), finished.clone(), requested_again.clone(), started_again.clone()], [finished_again.clone()]),
-        ([requested.clone(), started.clone(), finished.clone(), requested_again.clone(), started_again.clone(), finished_again.clone()], [completed.clone(), stopped.clone()]),
+        ([requested.clone(), checked.clone()], [started.clone()]),
+        ([requested.clone(), denied.clone()], [requested_again.clone(), completed.clone(), stopped.clone()]),
+        ([requested.clone(), held.clone()], []),
+        ([requested.clone(), checked.clone(), started.clone()], [finished.clone(), failed.clone()]),
+        ([requested.clone(), checked.clone(), started.clone(), finished.clone()], [requested_again.clone(), completed.clone(), stopped.clone()]),
+        ([requested.clone(), checked.clone(), started.clone(), failed.clone()], [requested_again.clone(), completed.clone(), stopped.clone()]),
+        ([requested.clone(), checked.clone(), started.clone(), finished.clone(), requested_again.clone()], [rejected_again.clone(), checked_again.clone()]),
+        ([requested.clone(), checked.clone(), started.clone(), finished.clone(), requested_again.clone(), checked_again.clone()], [started_again.clone()]),
+        ([requested.clone(), checked.clone(), started.clone(), finished.clone(), requested_again.clone(), checked_again.clone(), started_again.clone()], [finished_again.clone()]),
+        ([requested.clone(), checked.clone(), started.clone(), finished.clone(), requested_again.clone(), checked_again.clone(), started_again.clone(), finished_again.clone()], [completed.clone(), stopped.clone()]),
         ([completed.clone()], []),
         ([stopped.clone()], []),
     ]

@@ -4,7 +4,7 @@ test "bounded history transitions agree with the allowed traces" {
     let inference = attempt(1, 1, .Inference)
     let execution = attempt(1, 1, .Program)
     let next_inference = attempt(1, 2, .Inference)
-    let start: RunEvent = .RunStarted("When does soccer start?")
+    let start: RunEvent = .RunStarted("When does soccer start?", fixture_requester())
     let infer: RunEvent = .InferenceStarted(inference)
     let propose: RunEvent = .InferenceFinished(inference, .Ok(.Program(
         CodeModeRequest { call_id: "soccer", source: "calendar.lookup('soccer')" },
@@ -94,7 +94,7 @@ test "bounded history transitions agree with the allowed traces" {
 
 test "memory store snapshots are owned and installations are isolated" {
     provide { PrimaryStore.Memory() } {
-        let start: RunEvent = .RunStarted("What should we cook?")
+        let start: RunEvent = .RunStarted("What should we cook?", fixture_requester())
         PrimaryStore.append(0, start)?
         let history = PrimaryStore.history()?
         let begin: RunEvent = .InferenceStarted(attempt(1, 1, .Inference))
@@ -106,8 +106,8 @@ test "memory store snapshots are owned and installations are isolated" {
 
         provide { PrimaryStore.Memory() } {
             assert PrimaryStore.history()?.is_empty()
-            PrimaryStore.append(0, .RunStarted("When does soccer start?"))?
-            assert PrimaryStore.history()? == [.RunStarted("When does soccer start?")]
+            PrimaryStore.append(0, .RunStarted("When does soccer start?", fixture_requester()))?
+            assert PrimaryStore.history()? == [.RunStarted("When does soccer start?", fixture_requester())]
         }
 
         assert PrimaryStore.history()? == [start.clone(), begin.clone()]

@@ -81,15 +81,34 @@ priv layer GroceryProgram: oil.agent.CodeModeExecutor {
     }
 }
 
+priv layer GroceryAuthorization: oil.agent.ApplicationAuthorization {
+    fn check(
+        requester: oil.agent.RequesterId, definition: oil.agent.ToolDefinition, input: std.json.Value,
+    ) -> oil.agent.PolicyDecision {
+        assert requester.value == "fixture-requester"
+        assert definition.name == "groceries.add"
+        assert input == .Str(" eggs ")
+        .Allow
+    }
+}
+
+priv layer GroceryPermissions: oil.agent.AgentPermissions {
+    fn check(
+        requester: oil.agent.RequesterId, definition: oil.agent.ToolDefinition, input: std.json.Value,
+    ) -> oil.agent.PolicyDecision {
+        .Allow
+    }
+}
+
 priv fn check_grocery_trial(expected: str)
     needs { Groceries, oil.agent.ToolRegistry, oil.agent.PrimaryStore, oil.agent.Model,
-        oil.agent.FauxModel, oil.agent.CodeModeExecutor }
+        oil.agent.FauxModel, oil.agent.CodeModeExecutor, oil.agent.ApplicationAuthorization, oil.agent.AgentPermissions }
     fails { oil.agent.RunError, oil.agent.StoreError, oil.agent.HistoryError }
 {
     let prompt = "Add eggs twice."
     let program = oil.agent.CodeModeRequest { call_id: "groceries", source: "grocery trial" }
     let result = oil.agent.CodeModeResult { call_id: "groceries", output: expected.clone() }
-    assert oil.agent.run(prompt)? == "Done."
+    assert oil.agent.run(prompt, oil.agent.RequesterId { value: "fixture-requester" })? == "Done."
     assert Groceries.calls() == ["eggs", "eggs"]
     assert oil.agent.FauxModel.requests() == [
         [.User(prompt.clone())],
@@ -122,13 +141,13 @@ test "a consumer uses one grocery handler with either synthetic service" {
         call_id: "groceries", source: "grocery trial",
     })
     provide {
-        Groceries.InMemory, GroceryTools, GroceryProgram, oil.agent.PrimaryStore.Memory(),
+        Groceries.InMemory, GroceryTools, GroceryProgram, GroceryAuthorization, GroceryPermissions, oil.agent.PrimaryStore.Memory(),
         oil.agent.Model.Faux([.Ok(program.clone()), .Ok(.Answer("Done."))]),
     } {
         check_grocery_trial("Receipts: 2:eggs, 3:eggs")?
     }
     provide {
-        Groceries.Scripted(["cached-1", "cached-2"]), GroceryTools, GroceryProgram, oil.agent.PrimaryStore.Memory(),
+        Groceries.Scripted(["cached-1", "cached-2"]), GroceryTools, GroceryProgram, GroceryAuthorization, GroceryPermissions, oil.agent.PrimaryStore.Memory(),
         oil.agent.Model.Faux([.Ok(program.clone()), .Ok(.Answer("Done."))]),
     } {
         check_grocery_trial("Receipts: cached-1, cached-2")?
