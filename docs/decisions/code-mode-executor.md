@@ -20,4 +20,8 @@ Source review on 2027-01-01. No executor selected or tested.
 
 ## A check for later
 
-Run equivalent scripts against a synthetic calendar using two executors. Verify the same handler inputs, permission decisions, recorded calls and returned time. Repeat with access denied and verify the handler never runs. Separately test what happens if the executor disappears while a call is pending. [D33](executor-recovery.md) defines the guarantees to verify. The service API and each executor’s mechanism remain open.
+We chose [Blood Lua as the default sandbox](default-sandbox.md) after reviewing the system Lua prototype.
+
+The [first local executor experiment](../explorations/local-code-mode.md) compares the candidates on Blood 0.0.30. The [Blood Lua integration](../explorations/blood-lua-dispatch.md#integrated-results) verifies the [shared dispatcher](sandbox-dispatch.md) with the default executor and the test double.
+
+Run equivalent scripts against a synthetic calendar when there is a second executor. Verify the same handler inputs, permission decisions, recorded calls and returned time. Repeat with access denied and verify the handler never runs. Separately test what happens if the executor disappears while a call is pending. [D33](executor-recovery.md) defines the guarantees to verify.

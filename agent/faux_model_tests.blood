@@ -35,7 +35,7 @@ test "faux model follows generated scripts and requests" (seed: u64) {
         assert FauxModel.remaining() == remaining
 
         for index in 0..calls.len() {
-            let actual: Result<ModelResponse, ModelError> = try Model.infer(calls[index])
+            let actual: Result<ModelResponse, ModelError> = try Model.infer(calls[index], .None)
             if remaining == 0 {
                 assert actual == .Err(.ScriptExhausted)
             } else {

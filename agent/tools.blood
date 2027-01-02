@@ -33,6 +33,46 @@ pub enum ToolOutcome {
     ConfirmationRequired(ToolCallId),
 }
 
+/// The trusted host lends one handle to an executor for a single program.
+pub struct ProgramDispatch {
+    priv state: std.sync.Mutex<ProgramDispatchState>,
+}
+
+priv struct ProgramDispatchState {
+    pub conversation: Conversation,
+    pub length: u64,
+    pub attempt: AttemptId,
+    pub journal_error: Option<JournalError>,
+}
+
+pub service ToolDispatch {
+    /// Returns None once the journal fails or the program has a held call.
+    fn call(program: view ProgramDispatch, request: ToolRequest) -> Option<ToolOutcome>
+}
+
+pub layer ToolDispatch.Live: ToolDispatch
+    needs { PrimaryStore, ToolRegistry, ApplicationAuthorization, AgentPermissions }
+{
+    fn call(program: view ProgramDispatch, request: ToolRequest) -> Option<ToolOutcome> {
+        program.state.with { state =>
+            if state.journal_error.is_some() || state.conversation.pending is .Some(.ToolConfirmation(_)) {
+                return .None
+            }
+            let attempt = state.attempt
+            let outcome: Result<ToolOutcome, JournalError> = try dispatch_tool(
+                mut state.conversation, mut state.length, attempt, request,
+            )
+            match move outcome {
+                .Ok(value) => .Some(value),
+                .Err(error) => {
+                    state.journal_error = .Some(error)
+                    .None
+                },
+            }
+        }
+    }
+}
+
 /// The application's tools. Layers may call native handlers with their own dependencies.
 pub service ToolRegistry {
     /// Looks up the registered definition by exact name without invoking the tool.

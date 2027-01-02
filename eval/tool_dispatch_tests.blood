@@ -63,15 +63,17 @@ priv layer GroceryTools: oil.agent.ToolRegistry needs { Groceries } {
     }
 }
 
-priv layer GroceryProgram: oil.agent.CodeModeExecutor {
+priv layer GroceryProgram: oil.agent.CodeModeExecutor needs { oil.agent.ToolDispatch } {
+    fn describe() -> Option<oil.agent.CodeModeInterface> { .None }
+
     fn execute(
-        request: oil.agent.CodeModeRequest, call_tool: oil.agent.ToolRequest -> Option<oil.agent.ToolOutcome>,
+        request: oil.agent.CodeModeRequest, program: view oil.agent.ProgramDispatch,
     ) -> oil.agent.CodeModeResult fails { oil.agent.ExecutorError } {
         let call = oil.agent.ToolRequest { name: "groceries.add", input: .Str(" eggs ") }
-        let .Some(.Success(first)) = call_tool(call) else { fail .Execution("Expected first grocery receipt") }
-        let .Some(.Success(second)) = call_tool(call) else { fail .Execution("Expected second grocery receipt") }
+        let .Some(.Success(first)) = oil.agent.ToolDispatch.call(program, call) else { fail .Execution("Expected first grocery receipt") }
+        let .Some(.Success(second)) = oil.agent.ToolDispatch.call(program, call) else { fail .Execution("Expected second grocery receipt") }
         let blank = oil.agent.ToolRequest { name: "groceries.add", input: .Str(" ") }
-        let .Some(.Rejected(.InvalidInput(_))) = call_tool(blank) else {
+        let .Some(.Rejected(.InvalidInput(_))) = oil.agent.ToolDispatch.call(program, blank) else {
             fail .Execution("Expected blank item rejection")
         }
         oil.agent.CodeModeResult {
@@ -101,8 +103,7 @@ priv layer GroceryPermissions: oil.agent.AgentPermissions {
 }
 
 priv fn check_grocery_trial(expected: str)
-    needs { Groceries, oil.agent.ToolRegistry, oil.agent.PrimaryStore, oil.agent.Model,
-        oil.agent.FauxModel, oil.agent.CodeModeExecutor, oil.agent.ApplicationAuthorization, oil.agent.AgentPermissions }
+    needs { Groceries, oil.agent.PrimaryStore, oil.agent.Model, oil.agent.FauxModel, oil.agent.CodeModeExecutor }
     fails { oil.agent.RunError, oil.agent.StoreError, oil.agent.HistoryError }
 {
     let prompt = "Add eggs twice."
@@ -141,13 +142,13 @@ test "a consumer uses one grocery handler with either synthetic service" {
         call_id: "groceries", source: "grocery trial",
     })
     provide {
-        Groceries.InMemory, GroceryTools, GroceryProgram, GroceryAuthorization, GroceryPermissions, oil.agent.PrimaryStore.Memory(),
+        Groceries.InMemory, GroceryTools, oil.agent.ToolDispatch.Live, GroceryProgram, GroceryAuthorization, GroceryPermissions, oil.agent.PrimaryStore.Memory(),
         oil.agent.Model.Faux([.Ok(program.clone()), .Ok(.Answer("Done."))]),
     } {
         check_grocery_trial("Receipts: 2:eggs, 3:eggs")?
     }
     provide {
-        Groceries.Scripted(["cached-1", "cached-2"]), GroceryTools, GroceryProgram, GroceryAuthorization, GroceryPermissions, oil.agent.PrimaryStore.Memory(),
+        Groceries.Scripted(["cached-1", "cached-2"]), GroceryTools, oil.agent.ToolDispatch.Live, GroceryProgram, GroceryAuthorization, GroceryPermissions, oil.agent.PrimaryStore.Memory(),
         oil.agent.Model.Faux([.Ok(program.clone()), .Ok(.Answer("Done."))]),
     } {
         check_grocery_trial("Receipts: cached-1, cached-2")?

@@ -2,7 +2,7 @@ namespace oil.agent
 
 /// Inspection for the faux model installed in the same provide scope.
 pub service FauxModel {
-    /// Owned snapshots of every inference request in call order, including failed calls.
+    /// Owned message snapshots in call order, including failed calls.
     fn requests() -> Vec<Vec<ModelMessage>>
 
     /// The number of script entries still available.
@@ -14,7 +14,7 @@ pub service FauxModel {
 pub layer Model.Faux(move script: Vec<Result<ModelResponse, str>>): Model, FauxModel {
     let received: std.sync.Mutex<Vec<Vec<ModelMessage>>> = std.sync.Mutex.new<Vec<Vec<ModelMessage>>>([])
 
-    fn infer(messages: [ModelMessage]) -> ModelResponse fails { ModelError } {
+    fn infer(messages: [ModelMessage], _code_mode: Option<CodeModeInterface>) -> ModelResponse fails { ModelError } {
         let index = received.with { requests =>
             let index = requests.len()
             requests.push(messages.to_vec())

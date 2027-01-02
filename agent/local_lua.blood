@@ -1,0 +1,110 @@
+namespace oil.agent
+
+/// Runs each program in a fresh Blood Lua VM with the package's standard limits.
+pub layer CodeModeExecutor.LocalLua: CodeModeExecutor needs { ToolDispatch, std.sys.Random } {
+    fn describe() -> Option<CodeModeInterface> { describe_lua() }
+
+    fn execute(request: CodeModeRequest, program: view ProgramDispatch) -> CodeModeResult fails { ExecutorError } {
+        execute_lua(request, program, lua.Limits.standard())?
+    }
+}
+
+/// Uses host-supplied limits for each fresh VM.
+pub layer CodeModeExecutor.LuaWithLimits(limits: lua.Limits): CodeModeExecutor needs { ToolDispatch, std.sys.Random } {
+    fn describe() -> Option<CodeModeInterface> { describe_lua() }
+
+    fn execute(request: CodeModeRequest, program: view ProgramDispatch) -> CodeModeResult fails { ExecutorError } {
+        execute_lua(request, program, limits)?
+    }
+}
+
+priv fn describe_lua() -> Option<CodeModeInterface> {
+    .Some(CodeModeInterface {
+        language: "Blood Lua (Lua 5.1 subset)",
+        bindings: "Return a UTF-8 string. call_tool(name, input_json) takes a registered tool name and one JSON value encoded as a string. On success it returns JSON text. On failure it returns nil, a code (unknown_tool, invalid_input, denied, or handler:<code>), and a message. Calls are synchronous. Example: local value = call_tool('calendar.lookup', [[\"soccer\"]]); return value or 'Lookup failed'.",
+    })
+}
+
+priv fn execute_lua(request: CodeModeRequest, program: view ProgramDispatch, limits: lua.Limits)
+    -> CodeModeResult needs { ToolDispatch, std.sys.Random } fails { ExecutorError }
+{
+    let key = std.crypto.SipKey.random() catch {
+        _ => fail .Unavailable("Could not initialize Blood Lua VM entropy"),
+    }
+    let vm = lua.Vm.with_hash_key(key, limits) catch { error => fail lua_error(error) }
+    vm.register_fn("call_tool") catch { error => fail lua_error(error) }
+    vm.set_global("print", .Nil) catch { error => fail lua_error(error) }
+
+    let stopped = std.sync.Mutex.new<Option<ExecutorError>>(.None)
+    let result: Result<lua.Value, lua.Error> = provide { LuaToolHost(program, stopped) } {
+        try vm.eval_with_host(request.source)
+    }
+    if std.sync.Mutex.into_inner(move stopped) is .Some(error) {
+        fail error.clone()
+    }
+    let value = match move result {
+        .Ok(value) => value,
+        .Err(error) => fail lua_error(error),
+    }
+    if value.as_bytes_view().is_none() {
+        fail .Binding("Lua program must return a UTF-8 string")
+    }
+    let .Some(output) = value.to_str() else {
+        fail .Binding("Lua strings crossing the host boundary must be UTF-8")
+    }
+    CodeModeResult { call_id: request.call_id.clone(), output: move output }
+}
+
+priv fn lua_error(error: lua.Error) -> ExecutorError {
+    match error.kind {
+        .Syntax => .Syntax(error.message.clone()),
+        .Limit => .Limit(error.message.clone()),
+        .Runtime | .Host => .Execution(error.message.clone()),
+    }
+}
+
+priv layer LuaToolHost(program: view ProgramDispatch, stopped: view std.sync.Mutex<Option<ExecutorError>>):
+    lua.Host needs { ToolDispatch }
+{
+    fn call(name: str, args: [lua.Value]) -> Vec<lua.Value> fails { lua.Error } {
+        if name != "call_tool" { fail lua.Error.host("Unknown host binding") }
+        return call_lua_tool(program, args) catch {
+            error => {
+                stopped.with { reason => reason = .Some(error.clone()) }
+                // Blood Lua unwinds this error through pcall and xpcall.
+                fail lua.Error { kind: .Limit, message: "Oil stopped the program" }
+            },
+        }
+    }
+
+    fn print(_line: str) {}
+}
+
+priv fn call_lua_tool(program: view ProgramDispatch, args: [lua.Value])
+    -> Vec<lua.Value> needs { ToolDispatch } fails { ExecutorError }
+{
+    if args.len() < 2 || args[0].as_bytes_view().is_none() || args[1].as_bytes_view().is_none() {
+        fail .Binding("call_tool expects a name and JSON text")
+    }
+    let .Some(name) = args[0].to_str() else {
+        fail .Binding("Lua strings crossing the host boundary must be UTF-8")
+    }
+    let .Some(input_json) = args[1].to_str() else {
+        fail .Binding("Lua strings crossing the host boundary must be UTF-8")
+    }
+    let input = std.json.Value.parse(input_json) catch {
+        _ => fail .Binding("call_tool input must be one JSON value"),
+    }
+    let .Some(outcome) = ToolDispatch.call(program, ToolRequest { name: move name, input: move input }) else {
+        fail .Interrupted
+    }
+    let (code, message) = match outcome {
+        .Success(value) => return [.from_str(value.encode())],
+        .Rejected(.UnknownTool) => ("unknown_tool", "Tool is not registered"),
+        .Rejected(.InvalidInput(reason)) => ("invalid_input", reason.clone()),
+        .Rejected(.Denied) => ("denied", "Tool call denied"),
+        .Handler(error) => ("handler:${error.code}", error.message.clone()),
+        .ConfirmationRequired(_) => fail .Interrupted,
+    }
+    [.Nil, .from_str(code), .from_str(message)]
+}

@@ -5,7 +5,7 @@ test "bounded history transitions agree with the allowed traces" {
     let execution = attempt(1, 1, .Program)
     let next_inference = attempt(1, 2, .Inference)
     let start: RunEvent = .RunStarted("When does soccer start?", fixture_requester())
-    let infer: RunEvent = .InferenceStarted(inference)
+    let infer: RunEvent = .InferenceStarted(inference, .None)
     let propose: RunEvent = .InferenceFinished(inference, .Ok(.Program(
         CodeModeRequest { call_id: "soccer", source: "calendar.lookup('soccer')" },
     )))
@@ -13,7 +13,7 @@ test "bounded history transitions agree with the allowed traces" {
     let resolved: RunEvent = .ProgramFinished(execution, .Ok(
         CodeModeResult { call_id: "soccer", output: "17:00" },
     ))
-    let infer_again: RunEvent = .InferenceStarted(next_inference)
+    let infer_again: RunEvent = .InferenceStarted(next_inference, .None)
     let direct: RunEvent = .InferenceFinished(inference, .Ok(.Answer("I don't know.")))
     let answer: RunEvent = .InferenceFinished(next_inference, .Ok(.Answer("Soccer starts at 17:00.")))
     let model_error: RunEvent = .InferenceFinished(inference, .Err(.Provider("Model unavailable")))
@@ -97,7 +97,7 @@ test "memory store snapshots are owned and installations are isolated" {
         let start: RunEvent = .RunStarted("What should we cook?", fixture_requester())
         PrimaryStore.append(0, start)?
         let history = PrimaryStore.history()?
-        let begin: RunEvent = .InferenceStarted(attempt(1, 1, .Inference))
+        let begin: RunEvent = .InferenceStarted(attempt(1, 1, .Inference), .None)
         let conflict: Result<(), StoreError> = try PrimaryStore.append(0, begin)
         assert conflict == .Err(.Conflict)
         assert PrimaryStore.history()? == [start.clone()]

@@ -29,6 +29,8 @@
         - [Eval exporter](decisions/eval-exporter.md) — portable run files for the eval harness
       - [Code Mode](decisions/code-mode.md) — the only path to tools
         - [Executor](decisions/code-mode-executor.md) — supplied through Blood dependency injection
+          - [Default sandbox](decisions/default-sandbox.md) — Blood’s Lua interpreter
+          - [Sandbox dispatch](decisions/sandbox-dispatch.md) — one Oil dispatcher and a borrowed handle per program
           - [Executor recovery](decisions/executor-recovery.md) — shared guarantees, executor-specific resumption
         - [Tools](decisions/tools.md) — supplied by outer layers
           - [Tool recovery](decisions/tool-recovery.md) — one call is one step

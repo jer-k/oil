@@ -25,12 +25,16 @@ Expect `blood 0.0.30 (#b47e811c, store vintage #0a10e4f8)` and `clang version 22
 
 ## Check the workspace offline
 
+The current workspace pins Blood's Lua package in [package.lock](../../package.lock). From a fresh checkout, run `blood pkg fetch` once with network access to populate an empty package cache. With a warm package cache, `BLOOD_OFFLINE=1 blood pkg fetch` verifies the dependency and prepares the workspace receipt, including when the build uses a fresh `XDG_CACHE_HOME`. If you move the object cache, export `BLOOD_PKG_CACHE` pointing to the populated package cache before running the checks.
+
 From the root of the current Oil checkout, run the native tests, check both packages and run lint.
 
 ```sh
-BLOOD_OFFLINE=1 BLOOD_TEST_CC=clang blood test --engine native &&
-    BLOOD_OFFLINE=1 blood check &&
-    BLOOD_OFFLINE=1 blood lint
+export BLOOD_OFFLINE=1 BLOOD_TEST_CC=clang BLOOD_TEST_TIMEOUT_MS=20000
+blood pkg fetch &&
+    blood test --engine native &&
+    blood check &&
+    blood lint
 ```
 
 ## Reproduce the native package experiment
