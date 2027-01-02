@@ -1,6 +1,6 @@
 # Oil
 
-*Blood is to humans as oil is to robots.*
+🩸:🧑‍🦱::🛢️:🤖
 
 ## Mission
 
