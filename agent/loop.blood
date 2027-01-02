@@ -7,10 +7,16 @@ pub enum RunError {
     Executor(ExecutorError),
 }
 
+@derive(Eq)
+priv enum JournalError {
+    Store(StoreError),
+    History(HistoryError),
+}
+
 /// Accepts a user message and drives one run through its committed answer or failure.
 /// The host supplies exclusive access to this conversation.
 pub fn run(prompt: str) -> str
-    needs { PrimaryStore, Model, CodeModeExecutor }
+    needs { PrimaryStore, Model, CodeModeExecutor, ToolRegistry }
     fails { StoreError, HistoryError, RunError }
 {
     let history = PrimaryStore.history()?
@@ -19,7 +25,18 @@ pub fn run(prompt: str) -> str
         fail RunError.UnfinishedRun
     }
 
-    let length = history.len()
+    drive(mut conversation, history.len(), prompt) catch {
+        JournalError.Store(error) => fail error,
+        JournalError.History(error) => fail error,
+        _ => ?,
+    }
+}
+
+priv fn drive(mut conversation: Conversation, start: u64, prompt: str) -> str
+    needs { PrimaryStore, Model, CodeModeExecutor, ToolRegistry }
+    fails { JournalError, RunError }
+{
+    let length = start
     record(mut conversation, mut length, .RunStarted(prompt.clone()))?
     loop {
         match conversation.pending.clone() {
@@ -35,22 +52,42 @@ pub fn run(prompt: str) -> str
             },
             .Some(.Program(id, request)) => {
                 record(mut conversation, mut length, .ProgramStarted(id))?
-                let outcome: Result<CodeModeResult, ExecutorError> = try CodeModeExecutor.execute(request)
+                let halted: Option<JournalError> = .None
+                let outcome: Result<CodeModeResult, ExecutorError> = try CodeModeExecutor.execute(request) { tool =>
+                    if halted.is_some() {
+                        return .None
+                    }
+                    let result: Result<ToolOutcome, JournalError> = try dispatch_tool(mut conversation, mut length, id, tool)
+                    match move result {
+                        .Ok(value) => .Some(value),
+                        .Err(error) => {
+                            halted = .Some(error)
+                            .None
+                        },
+                    }
+                }
+                if halted is .Some(error) {
+                    fail error
+                }
                 record(mut conversation, mut length, .ProgramFinished(id, outcome.clone()))?
                 if outcome is .Err(error) {
                     fail RunError.Executor(error)
                 }
             },
-            _ => fail HistoryError.InvalidTransition,
+            _ => fail JournalError.History(.InvalidTransition),
         }
     }
 }
 
 priv fn record(mut conversation: Conversation, mut length: u64, event: RunEvent)
     needs { PrimaryStore }
-    fails { StoreError, HistoryError }
+    fails { JournalError }
 {
-    apply_event(mut conversation, event)?
-    PrimaryStore.append(length, event)?
+    apply_event(mut conversation, event) catch {
+        error => fail .History(error),
+    }
+    PrimaryStore.append(length, event) catch {
+        error => fail .Store(error),
+    }
     length += 1
 }

@@ -69,3 +69,5 @@ Try both outcomes. With success, expect one final answer. With a second timeout,
 ## A small check for implementation
 
 Run the same scripted request twice with fresh state. Confirm that the read and write handlers in each trial see the same service, the second trial starts with only milk and no request reaches a live household. Compare the model's requested arguments, the actual service calls and the final list. For a restart within a trial, preserve that trial's list independently of [Oil's recovery store](../decisions/storage.md). See the [lost receipt](lost-receipt.md).
+
+The [tool dispatch experiment](tool-dispatch.md) verified a smaller check through Oil's public API. One grocery handler ran twice in each of two fresh trials using two synthetic service layers. It checked the service calls and the receipts visible to the program.

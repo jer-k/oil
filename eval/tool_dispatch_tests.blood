@@ -1,0 +1,136 @@
+namespace oil.eval
+
+priv service Groceries {
+    fn add(item: str) -> str
+    fn calls() -> Vec<str>
+}
+
+priv layer Groceries.InMemory: Groceries {
+    let items: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>(["milk"])
+
+    fn add(item: str) -> str {
+        items.with { list =>
+            list.push(item.clone())
+            "${list.len()}:$item"
+        }
+    }
+
+    fn calls() -> Vec<str> {
+        items.with { list => list.slice(1, list.len()) }
+    }
+}
+
+priv layer Groceries.Scripted(move receipts: Vec<str>): Groceries {
+    let received: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>([])
+
+    fn add(item: str) -> str {
+        received.with { calls =>
+            let index = calls.len()
+            calls.push(item.clone())
+            receipts[index].clone()
+        }
+    }
+
+    fn calls() -> Vec<str> {
+        received.with { calls => calls.clone() }
+    }
+}
+
+priv fn add_grocery(input: std.json.Value) -> std.json.Value needs { Groceries } {
+    let item = input.as_str() ?? ""
+    .Str(Groceries.add(item.trim()))
+}
+
+priv layer GroceryTools: oil.agent.ToolRegistry needs { Groceries } {
+    fn definition(name: str) -> Option<oil.agent.ToolDefinition> {
+        if name == "groceries.add" {
+            .Some(oil.agent.ToolDefinition { name: name.clone(), description: "Add an item to the list" })
+        } else {
+            .None
+        }
+    }
+
+    fn validate(definition: oil.agent.ToolDefinition, input: std.json.Value) -> Option<str> {
+        if (input.as_str() ?? "").trim().is_empty() {
+            .Some("Expected a nonempty item name")
+        } else {
+            .None
+        }
+    }
+
+    fn invoke(definition: oil.agent.ToolDefinition, input: std.json.Value) -> std.json.Value {
+        add_grocery(input)
+    }
+}
+
+priv layer GroceryProgram: oil.agent.CodeModeExecutor {
+    fn execute(
+        request: oil.agent.CodeModeRequest, call_tool: oil.agent.ToolRequest -> Option<oil.agent.ToolOutcome>,
+    ) -> oil.agent.CodeModeResult fails { oil.agent.ExecutorError } {
+        let call = oil.agent.ToolRequest { name: "groceries.add", input: .Str(" eggs ") }
+        let .Some(.Success(first)) = call_tool(call) else { fail .Execution("Expected first grocery receipt") }
+        let .Some(.Success(second)) = call_tool(call) else { fail .Execution("Expected second grocery receipt") }
+        let blank = oil.agent.ToolRequest { name: "groceries.add", input: .Str(" ") }
+        let .Some(.Rejected(.InvalidInput(_))) = call_tool(blank) else {
+            fail .Execution("Expected blank item rejection")
+        }
+        oil.agent.CodeModeResult {
+            call_id: request.call_id.clone(),
+            output: "Receipts: ${first.as_str() ?? "missing"}, ${second.as_str() ?? "missing"}",
+        }
+    }
+}
+
+priv fn check_grocery_trial(expected: str)
+    needs { Groceries, oil.agent.ToolRegistry, oil.agent.PrimaryStore, oil.agent.Model,
+        oil.agent.FauxModel, oil.agent.CodeModeExecutor }
+    fails { oil.agent.RunError, oil.agent.StoreError, oil.agent.HistoryError }
+{
+    let prompt = "Add eggs twice."
+    let program = oil.agent.CodeModeRequest { call_id: "groceries", source: "grocery trial" }
+    let result = oil.agent.CodeModeResult { call_id: "groceries", output: expected.clone() }
+    assert oil.agent.run(prompt)? == "Done."
+    assert Groceries.calls() == ["eggs", "eggs"]
+    assert oil.agent.FauxModel.requests() == [
+        [.User(prompt.clone())],
+        [.User(prompt.clone()), .Assistant(.Program(program)), .ProgramResult(result.clone())],
+    ]
+
+    let history = oil.agent.PrimaryStore.history()?
+    let conversation = oil.agent.rebuild(history)?
+    let turn = conversation.runs[0].turns[0]
+    assert turn.program is .Some(step) && step.outcome == .Some(.Ok(result.clone()))
+    assert turn.tool_calls.len() == 3
+    let first = turn.tool_calls[0]
+    let second = turn.tool_calls[1]
+    assert first.request == second.request
+    assert first.call == oil.agent.ToolCallId { run: 1, turn: 1, ordinal: 1 }
+    assert second.call == oil.agent.ToolCallId { run: 1, turn: 1, ordinal: 2 }
+    assert first.attempt == .Some(oil.agent.AttemptId { run: 1, turn: 1, step: .Tool(1), number: 1 })
+    assert second.attempt == .Some(oil.agent.AttemptId { run: 1, turn: 1, step: .Tool(2), number: 1 })
+    assert first.definition == .Some(oil.agent.ToolDefinition {
+        name: "groceries.add", description: "Add an item to the list",
+    })
+    assert first.definition == second.definition
+    assert turn.tool_calls[2].outcome == .Some(.Rejected(.InvalidInput("Expected a nonempty item name")))
+    assert turn.tool_calls[2].attempt.is_none()
+    assert conversation.pending.is_none()
+}
+
+test "a consumer uses one grocery handler with either synthetic service" {
+    let program: oil.agent.ModelResponse = .Program(oil.agent.CodeModeRequest {
+        call_id: "groceries", source: "grocery trial",
+    })
+    provide {
+        Groceries.InMemory, GroceryTools, GroceryProgram, oil.agent.PrimaryStore.Memory(),
+        oil.agent.Model.Faux([.Ok(program.clone()), .Ok(.Answer("Done."))]),
+    } {
+        check_grocery_trial("Receipts: 2:eggs, 3:eggs")?
+    }
+    provide {
+        Groceries.Scripted(["cached-1", "cached-2"]), GroceryTools, GroceryProgram, oil.agent.PrimaryStore.Memory(),
+        oil.agent.Model.Faux([.Ok(program.clone()), .Ok(.Answer("Done."))]),
+    } {
+        check_grocery_trial("Receipts: cached-1, cached-2")?
+    }
+}

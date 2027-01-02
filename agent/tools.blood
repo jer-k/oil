@@ -1,0 +1,87 @@
+namespace oil.agent
+
+@derive(Eq)
+pub struct ToolDefinition {
+    pub name: str,
+    pub description: str,
+}
+
+@derive(Eq)
+pub struct ToolRequest {
+    pub name: str,
+    pub input: std.json.Value,
+}
+
+@derive(Eq)
+pub enum ToolRejection {
+    UnknownTool,
+    InvalidInput(str),
+}
+
+@derive(Eq)
+pub struct ToolFailure {
+    pub code: str,
+    pub message: str,
+}
+
+@derive(Eq)
+pub enum ToolOutcome {
+    Success(std.json.Value),
+    Rejected(ToolRejection),
+    Handler(ToolFailure),
+}
+
+/// The application's tools. Layers may call native handlers with their own dependencies.
+pub service ToolRegistry {
+    /// Looks up the registered definition by exact name without invoking the tool.
+    fn definition(name: str) -> Option<ToolDefinition>
+
+    /// Validates the supplied JSON without side effects. Some contains a rejection message.
+    fn validate(definition: ToolDefinition, input: std.json.Value) -> Option<str>
+
+    /// Runs the registered handler after successful validation.
+    fn invoke(definition: ToolDefinition, input: std.json.Value) -> std.json.Value fails { ToolFailure }
+}
+
+pub layer ToolRegistry.Empty: ToolRegistry {
+    fn definition(name: str) -> Option<ToolDefinition> { .None }
+
+    fn validate(definition: ToolDefinition, input: std.json.Value) -> Option<str> {
+        .Some("Tool is not registered")
+    }
+
+    fn invoke(definition: ToolDefinition, input: std.json.Value) -> std.json.Value fails { ToolFailure } {
+        fail ToolFailure { code: "unknown_tool", message: "Tool is not registered" }
+    }
+}
+
+priv fn tool_outcome(result: Result<std.json.Value, ToolFailure>) -> ToolOutcome {
+    match result {
+        .Ok(value) => .Success(value.clone()),
+        .Err(error) => .Handler(error.clone()),
+    }
+}
+
+priv fn dispatch_tool(mut conversation: Conversation, mut length: u64, program: AttemptId, request: ToolRequest)
+    -> ToolOutcome needs { PrimaryStore, ToolRegistry } fails { JournalError }
+{
+    let count = conversation.runs[program.run - 1].turns[program.turn - 1].tool_calls.len()
+    let call = ToolCallId { run: program.run, turn: program.turn, ordinal: count + 1 }
+    let definition = ToolRegistry.definition(request.name)
+    record(mut conversation, mut length, .ToolRequested(call, request.clone(), definition.clone()))?
+    let .Some(tool) = definition else {
+        record(mut conversation, mut length, .ToolRejected(call, .UnknownTool))?
+        return .Rejected(.UnknownTool)
+    }
+    if ToolRegistry.validate(tool, request.input) is .Some(message) {
+        let reason: ToolRejection = .InvalidInput(message.clone())
+        record(mut conversation, mut length, .ToolRejected(call, reason.clone()))?
+        return .Rejected(reason)
+    }
+
+    let attempt = first_tool_attempt(call)
+    record(mut conversation, mut length, .ToolStarted(attempt))?
+    let result: Result<std.json.Value, ToolFailure> = try ToolRegistry.invoke(tool, request.input)
+    record(mut conversation, mut length, .ToolFinished(attempt, result.clone()))?
+    tool_outcome(result)
+}
