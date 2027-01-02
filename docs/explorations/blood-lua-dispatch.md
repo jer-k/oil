@@ -30,7 +30,7 @@ The inline callback remains an alternative if Blood Lua exposes an inline host c
 
 ## Oil implementation and isolation
 
-Install `ToolDispatch.Live` alongside `CodeModeExecutor.LocalLua` and the application’s registry, policies and primary store. The loop starts a program with a new `ProgramDispatch` handle and lends it to the executor. The shared dispatcher serializes changes to that handle, assigns nested identities and journals each authorized call. A confirmation hold or failed append prevents further dispatch. When the executor returns, the loop recovers the program state and reports the original hold or journal error. [Executor service](../../agent/executor.blood) · [Dispatcher](../../agent/tools.blood) · [Agent loop](../../agent/loop.blood)
+Install `ToolDispatch.Live` alongside `CodeModeExecutor.LocalLua` and the application’s registry, policies and primary store. Use the same primary store for the loop and dispatcher so all events go to one journal. The loop starts a program with a new `ProgramDispatch` handle and lends it to the executor. The shared dispatcher serializes changes to that handle, assigns nested identities and journals each authorized call. A confirmation hold or failed append prevents further dispatch. When the executor returns, the loop recovers the program state and reports the original hold or journal error. [Executor service](../../agent/executor.blood) · [Dispatcher](../../agent/tools.blood) · [Agent loop](../../agent/loop.blood)
 
 The [Blood Lua adapter](../../agent/local_lua.blood) advertises the Lua 5.1 subset and keeps the prototype’s `call_tool(name, input_json)` contract. Success returns JSON text. Tool rejection and handler errors return `nil, code, message`. An empty result string is valid. Each invocation uses a fresh VM with a hash key drawn by the trusted host. The adapter keeps the handle in its host layer and uses an uncatchable VM error to stop execution on a hold or a journal failure.
 
@@ -43,7 +43,8 @@ The interpreter is a pure Blood package with zero capabilities. The program reac
 - A standard VM made 21 calls through Oil. The twenty-first returned a synthetic calendar with over 512 KiB of JSON, which Lua reduced to the final’s starting time. The journal held the tool reply and the model saw the short program result.
 - A VM with a 5,000-step trial limit stopped inside `pcall` after committing the first lookup. A fresh standard VM used the same Oil dispatcher in a second run, started at nested ordinal one and completed both calls.
 - The JSON round-trip property varied inputs and replies across 1,024 seeds. These are sampled cases. The append-cut test exhausts the four listed journal positions for both adapters. The [existing bounded history check](tool-permissions.md#observations) covers its enumerated prefixes and candidate events. These checks cover the dispatcher boundary. VM correctness and recovery across a process restart require separate evidence.
-- All 34 native tests, `blood check` and `blood lint` passed in a network namespace with only loopback. A separate consumer built and ran offline using the public Blood Lua layer and shared dispatcher.
+- A disposable review test ran two programs in one run. To repeat it, script the faux model to request a soccer lookup, a swimming lookup and then a final answer. Set a Lua global in the first program and assert that it is nil in the second. Both first calls had ordinal one, on turns one and two respectively. The final model request contained both results with their original program IDs.
+- All 34 tests passed in both native and release builds offline. `blood check` and `blood lint` also passed. A separate consumer built and ran offline using the public Blood Lua layer and shared dispatcher.
 
 The [workspace setup](blood-workspace.md#check-the-workspace-offline) explains the locked Lua package and cache priming. From the Oil root, use the pinned toolchain and keep timeouts on the test runner.
 
@@ -51,6 +52,7 @@ The [workspace setup](blood-workspace.md#check-the-workspace-offline) explains t
 export BLOOD_OFFLINE=1 BLOOD_TEST_CC=clang BLOOD_NO_VERDICT_CACHE=1 BLOOD_TEST_TIMEOUT_MS=20000
 blood pkg fetch
 blood test --engine native
+blood test --engine native --release
 blood test --engine native -k generated --seeds 0:1024
 blood check
 blood lint

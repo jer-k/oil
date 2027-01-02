@@ -12,5 +12,5 @@ An inline callback would keep the state local to the loop and simplify wiring. B
 
 ## What we explored
 
-- On 2027-01-01 the [Blood Lua compiler and wiring trials](../explorations/blood-lua-dispatch.md) reproduced the callback rejection. Installing a dispatcher with the executor and borrowing separate program handles worked with synthetic state. [#7](https://github.com/jer-k/oil/issues/7) must verify the real dispatcher with both Blood Lua and the test double.
+- On 2027-01-01 the [Blood Lua compiler and wiring trials](../explorations/blood-lua-dispatch.md) reproduced the callback rejection. Installing a dispatcher with the executor and borrowing separate program handles worked with synthetic state. The [shared tests for #7](../explorations/blood-lua-dispatch.md#integrated-results) then verified the real dispatcher with both Blood Lua and the test double.
 - On 2027-01-01 the [three sandbox trials](../explorations/sandbox-adapters.md) showed different ways to wait for a tool reply. Cloudflare’s local runtime also replayed a program after approval with one read and one write across two passes. That experiment leaves Oil’s recovery mechanism open.
