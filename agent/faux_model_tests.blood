@@ -1,0 +1,53 @@
+namespace oil.agent
+
+test "faux model follows generated scripts and requests" (seed: u64) {
+    let tape = std.tape.fresh(seed)
+    let script_length = tape.pick(9)
+    let call_count = tape.pick(13)
+    let script: Vec<Result<ModelResponse, str>> = []
+    for index in 0..script_length {
+        let entry: Result<ModelResponse, str> = match tape.pick(3) {
+            0 => .Ok(.Answer("Dinner option $index")),
+            1 => .Ok(.Program(CodeModeRequest {
+                call_id: "calendar-$index",
+                source: "return calendar.lookup('game-$index')",
+            })),
+            _ => .Err("Calendar unavailable at step $index"),
+        }
+        script.push(move entry)
+    }
+
+    // A small pool lets the same transcript recur before or after exhaustion.
+    let transcripts: Vec<Vec<ModelMessage>> = [
+        [],
+        [.User("What should we have for dinner?")],
+        [.System("Use the household schedule."), .User("When does soccer start?")],
+    ]
+    let calls: Vec<Vec<ModelMessage>> = []
+    for _ in 0..call_count {
+        calls.push(transcripts[tape.pick(transcripts.len())].clone())
+    }
+
+    let expected = script.clone()
+    provide { Model.Faux(move script) } {
+        let remaining = script_length
+        assert FauxModel.requests().is_empty()
+        assert FauxModel.remaining() == remaining
+
+        for index in 0..calls.len() {
+            let actual: Result<ModelResponse, ModelError> = try Model.infer(calls[index])
+            if remaining == 0 {
+                assert actual == .Err(.ScriptExhausted)
+            } else {
+                let entry = expected[index].clone()
+                match move entry {
+                    .Ok(response) => { assert actual == .Ok(response) },
+                    .Err(message) => { assert actual == .Err(.Provider(message)) },
+                }
+                remaining -= 1
+            }
+            assert FauxModel.remaining() == remaining
+            assert FauxModel.requests() == calls.slice(0, index + 1)
+        }
+    }
+}

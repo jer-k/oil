@@ -6,8 +6,17 @@ Jeremy is learning how durable agents work by building a framework in Blood. Fri
 
 1. Find the assigned issue in the [implementation roadmap](docs/roadmap.md). Check its prerequisites, GitHub status and [first experiment](docs/questions.md#before-the-first-experiment) before starting. Read the [mission](README.md), [project notes](docs/project.md) and [decision log](docs/decisions.md).
 2. Check the [architecture map](docs/architecture.md) and follow the decision links for the piece under discussion.
-3. Check the working tree before editing. Run the [offline workspace checks](docs/explorations/blood-workspace.md#check-the-workspace-offline) with Blood 0.0.30. The checkout has no tests yet. [Issue #1](https://github.com/jer-k/oil/issues/1) verified the native test across `oil.eval` and `oil.agent` and the standalone build in a disposable workspace. Start with the [model provider and faux model](https://github.com/jer-k/oil/issues/3) on main. Build the [inner loop and in-memory store](https://github.com/jer-k/oil/issues/4) together afterward. The provider has no storage dependency.
+3. Check the working tree before editing. Run the [offline workspace checks](docs/explorations/blood-workspace.md#check-the-workspace-offline) with Blood 0.0.30. [Issue #1](https://github.com/jer-k/oil/issues/1) verified native testing across both packages and a standalone build in a disposable workspace. The [model provider experiment](docs/explorations/faux-model.md) verifies the storage-independent model service and faux provider. After [#3](https://github.com/jer-k/oil/issues/3), build the [inner loop and in-memory store](https://github.com/jer-k/oil/issues/4) together. Check whether the loop can record each inference around calls to that same model service.
 4. Build and test on Jeremy’s laptop. [D34](docs/decisions/local-host.md) sets a replaceable local Blood host with SQLite. Cloudflare is a likely later target. OpenAI is the first live provider. Local ChatGPT plan access has been researched and still needs a live test.
+
+## Testing and review
+
+For each component, name the behavior that must hold and the failure that would break it. Keep a readable example and consult the relevant section of `blood guide testing` on the pinned toolchain. Choose additional checks to suit the risk.
+
+- Use property tests when a rule should hold across many inputs or sequences. Generate cases with seeded `std.Tape` tests or `verify.property`. For example, vary the faux model's script and calls independently, then check each response and the remaining entries.
+- Consider model checking for small state machines. State the bounds and assumptions, then check that the implementation follows the model. Use `requires` and `ensures` for runtime contracts where useful.
+- Use simulation to exercise timing, scheduling and failure points. Verify that the fault fired. Claims about surviving process loss need a real restart against persistent storage.
+- During review, check that the tests reach the important cases and would catch a broken implementation. Run the [offline checks](docs/explorations/blood-workspace.md#check-the-workspace-offline) and any additional verification the change needs. Record how to reproduce generated failures, including a seed or replay token. Distinguish sampled results, bounded exploration and proofs in the handoff.
 
 ## Design notes by topic
 

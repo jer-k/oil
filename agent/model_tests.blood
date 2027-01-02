@@ -1,0 +1,136 @@
+namespace oil.agent
+
+test "model accepts a caller supplied program result on the next inference" {
+    let program = ModelResponse.Program(CodeModeRequest {
+        call_id: "soccer-lookup",
+        source: "return calendar.lookup('soccer')",
+    })
+    let answer = ModelResponse.Answer("Soccer starts at 17:00.")
+    let script: Vec<Result<ModelResponse, str>> = [.Ok(program.clone()), .Ok(answer.clone())]
+    let initial: Vec<ModelMessage> = [
+        .System("Answer household calendar questions."),
+        .User("When does soccer start?"),
+    ]
+    let messages = initial.clone()
+
+    provide { Model.Faux(move script) } {
+        let response = Model.infer(messages)?
+        assert response == program
+        assert messages == initial
+        assert FauxModel.remaining() == 1
+
+        let .Program(request) = response else {
+            assert false
+            return
+        }
+        messages.push(.Assistant(response.clone()))
+        messages.push(.ProgramResult(CodeModeResult {
+            call_id: request.call_id.clone(),
+            output: "17:00",
+        }))
+        assert Model.infer(messages)? == answer
+
+        let requests = FauxModel.requests()
+        assert requests.len() == 2
+        assert requests[0] == initial
+        assert requests[1].len() == 4
+        assert requests[1][0] == initial[0]
+        assert requests[1][1] == initial[1]
+        assert requests[1][2] == .Assistant(program.clone())
+        assert requests[1][3] == .ProgramResult(CodeModeResult {
+            call_id: "soccer-lookup",
+            output: "17:00",
+        })
+        assert FauxModel.remaining() == 0
+    }
+}
+
+test "faux model distinguishes scripted failures from repeated exhaustion" {
+    let answer = ModelResponse.Answer("Soccer starts at 17:00.")
+    let script: Vec<Result<ModelResponse, str>> = [.Err("ScriptExhausted"), .Ok(answer.clone())]
+    let messages: Vec<ModelMessage> = [.User("When does soccer start?")]
+
+    provide { Model.Faux(move script) } {
+        let first: Result<ModelResponse, ModelError> = try Model.infer(messages)
+        assert first == .Err(.Provider("ScriptExhausted"))
+        assert FauxModel.remaining() == 1
+        assert Model.infer(messages)? == answer
+        assert FauxModel.remaining() == 0
+
+        let extra: Result<ModelResponse, ModelError> = try Model.infer(messages)
+        assert extra == .Err(.ScriptExhausted)
+        let repeated: Result<ModelResponse, ModelError> = try Model.infer(messages)
+        assert repeated == .Err(.ScriptExhausted)
+        assert FauxModel.remaining() == 0
+        assert FauxModel.requests() == [
+            messages.clone(),
+            messages.clone(),
+            messages.clone(),
+            messages.clone(),
+        ]
+    }
+}
+
+test "faux model starts exhausted with an empty script" {
+    let script: Vec<Result<ModelResponse, str>> = []
+    let messages: Vec<ModelMessage> = [.User("Do we have milk?")]
+
+    provide { Model.Faux(move script) } {
+        assert FauxModel.remaining() == 0
+        assert FauxModel.requests().is_empty()
+        let response: Result<ModelResponse, ModelError> = try Model.infer(messages)
+        assert response == .Err(.ScriptExhausted)
+        assert FauxModel.requests() == [messages.clone()]
+    }
+}
+
+test "faux model installations keep independent scripts and request logs" {
+    let milk: Vec<ModelMessage> = [.User("Do we have milk?")]
+    let eggs: Vec<ModelMessage> = [.User("Do we have eggs?")]
+    let outer: Vec<Result<ModelResponse, str>> = [
+        .Ok(.Answer("We have milk.")),
+        .Ok(.Answer("The milk is on the top shelf.")),
+    ]
+    let inner: Vec<Result<ModelResponse, str>> = [.Ok(.Answer("We need eggs."))]
+
+    provide { Model.Faux(move outer) } {
+        assert Model.infer(milk)? == .Answer("We have milk.")
+
+        provide { Model.Faux(move inner) } {
+            assert FauxModel.requests().is_empty()
+            assert FauxModel.remaining() == 1
+            assert Model.infer(eggs)? == .Answer("We need eggs.")
+            assert FauxModel.requests() == [eggs.clone()]
+            assert FauxModel.remaining() == 0
+        }
+
+        assert FauxModel.requests() == [milk.clone()]
+        assert FauxModel.remaining() == 1
+        assert Model.infer(milk)? == .Answer("The milk is on the top shelf.")
+        assert FauxModel.requests() == [milk.clone(), milk.clone()]
+    }
+}
+
+priv fn ask_about_soccer() -> ModelResponse needs { Model } fails { ModelError } {
+    let messages: Vec<ModelMessage> = [.User("When does soccer start?")]
+    Model.infer(messages)?
+}
+
+priv layer Model.CalendarFixture: Model {
+    fn infer(messages: [ModelMessage]) -> ModelResponse fails { ModelError } {
+        if messages.len() == 1 && messages[0] == .User("When does soccer start?") {
+            return .Answer("Soccer starts at 18:00.")
+        }
+        fail .Provider("No calendar fixture for these messages.")
+    }
+}
+
+test "one model caller works with either provider layer" {
+    let script: Vec<Result<ModelResponse, str>> = [.Ok(.Answer("Soccer starts at 17:00."))]
+    provide { Model.Faux(move script) } {
+        assert ask_about_soccer()? == .Answer("Soccer starts at 17:00.")
+    }
+    provide { Model.CalendarFixture } {
+        assert ask_about_soccer()? == .Answer("Soccer starts at 18:00.")
+    }
+}
