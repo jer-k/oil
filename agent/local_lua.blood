@@ -199,9 +199,12 @@ local function receive()
     if not header or #header ~= 5 then exit(1, false) end
     local size = unpack(">I4", header, 2)
     if size > 16384 then exit(1, false) end
+    local kind = sub(header, 1, 1)
+    -- A zero-byte Lua read checks for EOF and can block on the open pipe.
+    if size == 0 then return kind, "" end
     local text = io.stdin:read(size)
     if not text or #text ~= size then exit(1, false) end
-    return sub(header, 1, 1), text
+    return kind, text
 end
 local function call_tool(name, input)
     if type(name) ~= "string" or type(input) ~= "string" then

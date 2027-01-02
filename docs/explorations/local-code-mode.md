@@ -47,6 +47,7 @@ The tested host layout uses Bash, GNU `timeout`, util-linux `prlimit`, Bubblewra
 ## Observations and reproduction
 
 - The same dispatcher contract ran through the double and the Lua worker. It verified allowed results, unknown tools, invalid inputs, permission denial, a handler error, a script error, a held call and the 16-call cap. It also checked nested ordinals, policy inputs, the interface received by the model and the committed program result.
+- Review reproduced a five-second stall for empty source and empty tool error messages. The Lua worker called `read(0)` after reading the frame header, which checks for EOF on the open pipe. The worker now returns empty payloads directly from the header. Regression tests verify that empty source reaches result validation, an empty result string succeeds, and Lua receives empty messages for both handler failures and invalid-input rejections. [Lua 5.4 file reads](https://www.lua.org/manual/5.4/manual.html#pdf-file:read) · [Regression tests](../../agent/local_lua_tests.blood)
 - The [local executor tests](../../agent/local_lua_tests.blood) exercised all four nested append cuts from request through outcome. Only the outcome cut reached the handler, each cut returned the injected store error, and the second call stayed unrecorded. The held script and the append-cut script both used `pcall` around the first operation that stopped the program.
 - The tests verified the launcher drops a synthetic inherited descriptor and environment value, the sandbox root excludes host files and rejects writes, the VM has fresh globals, and a disabled process capability prevents execution. Oversized source and result, invalid UTF-8, invalid JSON, an infinite loop and a 128 MiB allocation attempt returned structured failures. Two trusted bootstrap fixtures checked the OS limits independently of Lua's hook. One consumed its CPU budget and the other signaled it had started and blocked on input until the wall watchdog fired.
 - The generated test passed 1,024 seeds. It varies JSON values and reply lengths, including escaped newlines, Unicode, nested values, and bodies large enough to cross pipe reads. These are sampled runs. The existing [bounded history checks](tool-permissions.md#observations) cover the dispatch state transitions within their listed prefixes and candidates. The Lua VM and restart behavior are outside those bounds.
@@ -59,6 +60,7 @@ Run from the workspace root. To repeat the offline run in a fresh network namesp
 ```sh
 export BLOOD_OFFLINE=1 BLOOD_TEST_CC=clang BLOOD_NO_VERDICT_CACHE=1
 blood test --engine native
+blood test --engine native -k 'local Lua handles empty' -k 'local Lua receives empty'
 blood test --engine native -k 'generated' --seeds 0:1024
 blood check
 blood lint

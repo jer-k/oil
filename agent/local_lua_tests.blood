@@ -34,6 +34,44 @@ priv fn lua_without_tools(source: str) -> Result<CodeModeResult, ExecutorError> 
 
 @target(os: "linux")
 @tag("local-lua")
+test "local Lua handles empty source and result frames" {
+    provide { std.sys.Host, CodeModeExecutor.LocalLua } {
+        let empty = lua_without_tools("return ''")?
+        assert empty == CodeModeResult { call_id: "lua", output: "" }
+        assert lua_without_tools("") == .Err(.Binding("Lua program must return a UTF-8 string"))
+    }
+}
+
+@target(os: "linux")
+@tag("local-lua")
+test "local Lua receives empty handler and validation error messages" {
+    let invalid_input = std.json.Value.parse("{}")?
+    let request = CodeModeRequest {
+        call_id: "calendar",
+        source: """
+        local value, code, message = call_tool("calendar.lookup", "null")
+        assert(value == nil and code == "handler:missing" and message == "")
+        value, code, message = call_tool("calendar.lookup", "{}")
+        assert(value == nil and code == "invalid_input" and message == "")
+        return "ok"
+        """,
+    }
+    provide { std.sys.Host, CodeModeExecutor.LocalLua } {
+        let result = CodeModeExecutor.execute(request) { call =>
+            assert call.name == "calendar.lookup"
+            if call.input == .Null {
+                .Some(.Handler(ToolFailure { code: "missing", message: "" }))
+            } else {
+                assert call.input == invalid_input
+                .Some(.Rejected(.InvalidInput("")))
+            }
+        }?
+        assert result == CodeModeResult { call_id: "calendar", output: "ok" }
+    }
+}
+
+@target(os: "linux")
+@tag("local-lua")
 test "local Lua restricts globals and bounds computation source memory and output" {
     provide { std.sys.Host, CodeModeExecutor.LocalLua } {
         let isolated = lua_without_tools("""
