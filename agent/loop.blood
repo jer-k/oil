@@ -3,6 +3,7 @@ namespace oil.agent
 @derive(Eq)
 pub enum RunError {
     UnfinishedRun,
+    ConfirmationRequired(ToolCallId),
     Model(ModelError),
     Executor(ExecutorError),
 }
@@ -13,10 +14,10 @@ priv enum JournalError {
     History(HistoryError),
 }
 
-/// Accepts a user message and drives one run through its committed answer or failure.
-/// The host supplies exclusive access to this conversation.
-pub fn run(prompt: str) -> str
-    needs { PrimaryStore, Model, CodeModeExecutor, ToolRegistry }
+/// Accepts a user message and drives one run through its answer, failure, or hold.
+/// The host supplies the trusted requester and exclusive access to this conversation.
+pub fn run(prompt: str, requester: RequesterId) -> str
+    needs { PrimaryStore, Model, CodeModeExecutor, ToolRegistry, ApplicationAuthorization, AgentPermissions }
     fails { StoreError, HistoryError, RunError }
 {
     let history = PrimaryStore.history()?
@@ -25,19 +26,19 @@ pub fn run(prompt: str) -> str
         fail RunError.UnfinishedRun
     }
 
-    drive(mut conversation, history.len(), prompt) catch {
+    drive(mut conversation, history.len(), prompt, requester) catch {
         JournalError.Store(error) => fail error,
         JournalError.History(error) => fail error,
         _ => ?,
     }
 }
 
-priv fn drive(mut conversation: Conversation, start: u64, prompt: str) -> str
-    needs { PrimaryStore, Model, CodeModeExecutor, ToolRegistry }
+priv fn drive(mut conversation: Conversation, start: u64, prompt: str, requester: RequesterId) -> str
+    needs { PrimaryStore, Model, CodeModeExecutor, ToolRegistry, ApplicationAuthorization, AgentPermissions }
     fails { JournalError, RunError }
 {
     let length = start
-    record(mut conversation, mut length, .RunStarted(prompt.clone()))?
+    record(mut conversation, mut length, .RunStarted(prompt.clone(), requester.clone()))?
     loop {
         match conversation.pending.clone() {
             .Some(.Inference(id)) => {
@@ -54,7 +55,7 @@ priv fn drive(mut conversation: Conversation, start: u64, prompt: str) -> str
                 record(mut conversation, mut length, .ProgramStarted(id))?
                 let halted: Option<JournalError> = .None
                 let outcome: Result<CodeModeResult, ExecutorError> = try CodeModeExecutor.execute(request) { tool =>
-                    if halted.is_some() {
+                    if halted.is_some() || conversation.pending is .Some(.ToolConfirmation(_)) {
                         return .None
                     }
                     let result: Result<ToolOutcome, JournalError> = try dispatch_tool(mut conversation, mut length, id, tool)
@@ -68,6 +69,9 @@ priv fn drive(mut conversation: Conversation, start: u64, prompt: str) -> str
                 }
                 if halted is .Some(error) {
                     fail error
+                }
+                if conversation.pending is .Some(.ToolConfirmation(call)) {
+                    fail RunError.ConfirmationRequired(call)
                 }
                 record(mut conversation, mut length, .ProgramFinished(id, outcome.clone()))?
                 if outcome is .Err(error) {

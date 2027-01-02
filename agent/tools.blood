@@ -16,6 +16,7 @@ pub struct ToolRequest {
 pub enum ToolRejection {
     UnknownTool,
     InvalidInput(str),
+    Denied,
 }
 
 @derive(Eq)
@@ -29,6 +30,7 @@ pub enum ToolOutcome {
     Success(std.json.Value),
     Rejected(ToolRejection),
     Handler(ToolFailure),
+    ConfirmationRequired(ToolCallId),
 }
 
 /// The application's tools. Layers may call native handlers with their own dependencies.
@@ -63,7 +65,7 @@ priv fn tool_outcome(result: Result<std.json.Value, ToolFailure>) -> ToolOutcome
 }
 
 priv fn dispatch_tool(mut conversation: Conversation, mut length: u64, program: AttemptId, request: ToolRequest)
-    -> ToolOutcome needs { PrimaryStore, ToolRegistry } fails { JournalError }
+    -> ToolOutcome needs { PrimaryStore, ToolRegistry, ApplicationAuthorization, AgentPermissions } fails { JournalError }
 {
     let count = conversation.runs[program.run - 1].turns[program.turn - 1].tool_calls.len()
     let call = ToolCallId { run: program.run, turn: program.turn, ordinal: count + 1 }
@@ -77,6 +79,14 @@ priv fn dispatch_tool(mut conversation: Conversation, mut length: u64, program: 
         let reason: ToolRejection = .InvalidInput(message.clone())
         record(mut conversation, mut length, .ToolRejected(call, reason.clone()))?
         return .Rejected(reason)
+    }
+
+    let decisions = check_tool_policy(conversation.runs[call.run - 1].requester, tool, request.input)
+    record(mut conversation, mut length, .ToolPolicyChecked(call, decisions))?
+    match decisions.effective() {
+        .Deny => return .Rejected(.Denied),
+        .RequireConfirmation => return .ConfirmationRequired(call),
+        .Allow => (),
     }
 
     let attempt = first_tool_attempt(call)

@@ -1,6 +1,6 @@
 # Who can authorize a tool call?
 
-Exploration from 2026-12-30 · [Q53–Q55](../questions.md#tool-permissions) · See [D10](../decisions/permissions.md) for the agreed authority boundary. The implementation remains open.
+Source review from 2026-12-30 · [Q53–Q55](../questions.md#tool-permissions) · [D10](../decisions/permissions.md) sets the authority boundary. See the [implementation experiment](tool-permissions.md) for results from the in-memory loop.
 
 The [outer layer supplies tools](../decisions/tools.md). Oil checks application authorization and agent permissions before each call. Together they determine whether to allow the action, deny it or pause for approval.
 

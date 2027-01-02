@@ -31,12 +31,13 @@ priv fn first_tool_attempt(call: ToolCallId) -> AttemptId {
 
 @derive(Eq)
 pub enum RunEvent {
-    RunStarted(str),
+    RunStarted(str, RequesterId),
     InferenceStarted(AttemptId),
     InferenceFinished(AttemptId, Result<ModelResponse, ModelError>),
     ProgramStarted(AttemptId),
     ToolRequested(ToolCallId, ToolRequest, Option<ToolDefinition>),
     ToolRejected(ToolCallId, ToolRejection),
+    ToolPolicyChecked(ToolCallId, ToolPolicyDecisions),
     ToolStarted(AttemptId),
     ToolFinished(AttemptId, Result<std.json.Value, ToolFailure>),
     ProgramFinished(AttemptId, Result<CodeModeResult, ExecutorError>),
@@ -65,7 +66,9 @@ pub struct ToolStep {
     pub call: ToolCallId,
     pub request: ToolRequest,
     pub definition: Option<ToolDefinition>,
-    /// A committed dispatch intent. It is absent for rejected requests.
+    /// Both policy decisions for a known, validated call.
+    pub policy: Option<ToolPolicyDecisions>,
+    /// A committed dispatch intent. It is absent for rejected or held requests.
     pub attempt: Option<AttemptId>,
     /// If absent, only a committed attempt means the handler may have run.
     pub outcome: Option<ToolOutcome>,
@@ -82,6 +85,7 @@ pub struct Turn {
 @derive(Eq)
 pub struct Run {
     pub id: u64,
+    pub requester: RequesterId,
     pub turns: Vec<Turn>,
 }
 
@@ -91,6 +95,7 @@ pub enum PendingWork {
     InferenceOutcome(AttemptId),
     Program(AttemptId, CodeModeRequest),
     ProgramOutcome(AttemptId, CodeModeRequest),
+    ToolConfirmation(ToolCallId),
 }
 
 @derive(Eq)
@@ -118,12 +123,12 @@ priv fn empty_conversation() -> Conversation {
 
 priv fn apply_event(mut conversation: Conversation, event: RunEvent) fails { HistoryError } {
     match event {
-        .RunStarted(prompt) => {
+        .RunStarted(prompt, requester) => {
             if conversation.pending.is_some() {
                 fail .InvalidTransition
             }
             let run = conversation.runs.len() + 1
-            conversation.runs.push(Run { id: run, turns: [] })
+            conversation.runs.push(Run { id: run, requester: requester.clone(), turns: [] })
             conversation.messages.push(.User(prompt.clone()))
             conversation.pending = .Some(.Inference(AttemptId {
                 run: run, turn: 1, step: .Inference, number: 1,
@@ -174,11 +179,14 @@ priv fn apply_event(mut conversation: Conversation, event: RunEvent) fails { His
             )
             conversation.pending = .Some(.ProgramOutcome(id, move request))
         },
-        .ToolRequested(_, _, _) | .ToolRejected(_, _) | .ToolStarted(_) | .ToolFinished(_, _) => {
+        .ToolRequested(_, _, _) | .ToolRejected(_, _) | .ToolPolicyChecked(_, _) | .ToolStarted(_) | .ToolFinished(_, _) => {
             let .Some(.ProgramOutcome(program, _)) = conversation.pending else {
                 fail .InvalidTransition
             }
             apply_tool_event(mut conversation.runs[program.run - 1].turns[program.turn - 1].tool_calls, program, event)?
+            if event is .ToolPolicyChecked(call, decisions) && decisions.effective() == .RequireConfirmation {
+                conversation.pending = .Some(.ToolConfirmation(call))
+            }
         },
         .ProgramFinished(id, outcome) => {
             let .Some(.ProgramOutcome(expected, request)) = conversation.pending else {
@@ -227,7 +235,7 @@ priv fn apply_tool_event(mut calls: Vec<ToolStep>, program: AttemptId, event: Ru
         }
         calls.push(ToolStep {
             call: id, request: request.clone(), definition: definition.clone(),
-            attempt: .None, outcome: .None,
+            policy: .None, attempt: .None, outcome: .None,
         })
         return
     }
@@ -239,16 +247,28 @@ priv fn apply_tool_event(mut calls: Vec<ToolStep>, program: AttemptId, event: Ru
     let call = calls[latest].call
     let known = calls[latest].definition.is_some()
     let attempt = calls[latest].attempt
+    let policy = calls[latest].policy
     match event {
         .ToolRejected(id, reason) => {
-            let needs_definition = reason is .InvalidInput(_)
-            if id != call || attempt.is_some() || known != needs_definition {
+            let valid = if known { reason is .InvalidInput(_) } else { reason is .UnknownTool }
+            if id != call || policy.is_some() || !valid {
                 fail .InvalidTransition
             }
             calls[latest].outcome = .Some(.Rejected(reason.clone()))
         },
+        .ToolPolicyChecked(id, decisions) => {
+            if id != call || !known || policy.is_some() {
+                fail .InvalidTransition
+            }
+            calls[latest].policy = .Some(decisions)
+            if decisions.effective() == .Deny {
+                calls[latest].outcome = .Some(.Rejected(.Denied))
+            }
+        },
         .ToolStarted(id) => {
-            if id != first_tool_attempt(call) || attempt.is_some() || !known {
+            if id != first_tool_attempt(call) || attempt.is_some()
+                || !(policy is .Some(decisions) && decisions.effective() == .Allow)
+            {
                 fail .InvalidTransition
             }
             calls[latest].attempt = .Some(id)

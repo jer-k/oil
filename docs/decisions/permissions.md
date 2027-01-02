@@ -21,9 +21,9 @@ Assume no additional household approval rule. A prompt can confirm an authorized
 
 ## What we explored
 
-Source review on 2026-12-30. No implementation yet.
+Source review on 2026-12-30. The [2027-01-01 implementation experiment](../explorations/tool-permissions.md) verified the checks and a pre-dispatch recheck with the in-memory store.
 
 - [Pi's tool hook and the Blood approval example](../explorations/permissions.md#what-we-explored) show where Oil could pause or block a call. A combined policy would mean less wiring. Two layers let Fridgedoor reuse the same household rules across agent modes and test each independently. Revisit this if both layers end up duplicating the same decisions.
 - [OWASP recommends checking each request](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html#validate-the-permissions-on-every-request). Fridgedoor must enforce access at the operation itself, including after a pause. Oil needs a trusted requester identity independent of model-generated arguments. The [current MCP endpoint](../project.md#what-already-exists) still lacks individual member authentication.
 
-A useful test would force the model to request deletion as a child in full access mode. Verify that the delete handler never runs and the chore remains. Repeat as a parent who loses permission between confirmation and execution.
+The implementation experiment forced a deletion request as a child in full-access mode, then revoked a parent's permission while a call was held. Both trials recorded zero handler invocations. Approval evidence and resumed execution belong to [#17](https://github.com/jer-k/oil/issues/17).
