@@ -1,0 +1,56 @@
+namespace oil.agent
+
+@derive(Eq)
+pub enum RunError {
+    UnfinishedRun,
+    Model(ModelError),
+    Executor(ExecutorError),
+}
+
+/// Accepts a user message and drives one run through its committed answer or failure.
+/// The host supplies exclusive access to this conversation.
+pub fn run(prompt: str) -> str
+    needs { PrimaryStore, Model, CodeModeExecutor }
+    fails { StoreError, HistoryError, RunError }
+{
+    let history = PrimaryStore.history()?
+    let conversation = rebuild(history)?
+    if conversation.pending.is_some() {
+        fail RunError.UnfinishedRun
+    }
+
+    let length = history.len()
+    record(mut conversation, mut length, .RunStarted(prompt.clone()))?
+    loop {
+        match conversation.pending.clone() {
+            .Some(.Inference(id)) => {
+                record(mut conversation, mut length, .InferenceStarted(id))?
+                let outcome: Result<ModelResponse, ModelError> = try Model.infer(conversation.messages)
+                record(mut conversation, mut length, .InferenceFinished(id, outcome.clone()))?
+                match move outcome {
+                    .Ok(.Answer(answer)) => return answer,
+                    .Ok(.Program(_)) => (),
+                    .Err(error) => fail RunError.Model(error),
+                }
+            },
+            .Some(.Program(id, request)) => {
+                record(mut conversation, mut length, .ProgramStarted(id))?
+                let outcome: Result<CodeModeResult, ExecutorError> = try CodeModeExecutor.execute(request)
+                record(mut conversation, mut length, .ProgramFinished(id, outcome.clone()))?
+                if outcome is .Err(error) {
+                    fail RunError.Executor(error)
+                }
+            },
+            _ => fail HistoryError.InvalidTransition,
+        }
+    }
+}
+
+priv fn record(mut conversation: Conversation, mut length: u64, event: RunEvent)
+    needs { PrimaryStore }
+    fails { StoreError, HistoryError }
+{
+    apply_event(mut conversation, event)?
+    PrimaryStore.append(length, event)?
+    length += 1
+}

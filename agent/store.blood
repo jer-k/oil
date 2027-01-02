@@ -1,0 +1,45 @@
+namespace oil.agent
+
+@derive(Eq)
+pub enum StoreError {
+    Conflict,
+    Unavailable(str),
+    InvalidEvent(HistoryError),
+}
+
+pub service PrimaryStore {
+    /// Returns an owned snapshot of this conversation's committed history in order.
+    fn history() -> Vec<RunEvent> fails { StoreError }
+
+    /// Atomically appends one valid fact if the current history length matches.
+    /// On an error the caller must stop dispatch until it can read committed history.
+    fn append(expected_length: u64, event: RunEvent) fails { StoreError }
+}
+
+priv struct MemoryState {
+    history: Vec<RunEvent>,
+    conversation: Conversation,
+}
+
+pub layer PrimaryStore.Memory(): PrimaryStore {
+    let state: std.sync.Mutex<MemoryState> = std.sync.Mutex.new<MemoryState>(MemoryState {
+        history: [],
+        conversation: empty_conversation(),
+    })
+
+    fn history() -> Vec<RunEvent> {
+        state.with { memory => memory.history.clone() }
+    }
+
+    fn append(expected_length: u64, event: RunEvent) fails { StoreError } {
+        state.with { memory =>
+            if memory.history.len() != expected_length {
+                fail .Conflict
+            }
+            apply_event(mut memory.conversation, event) catch {
+                error => fail .InvalidEvent(error),
+            }
+            memory.history.push(event.clone())
+        }
+    }
+}

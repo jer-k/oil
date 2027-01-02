@@ -1,0 +1,117 @@
+namespace oil.agent
+
+test "bounded history transitions agree with the allowed traces" {
+    let inference = attempt(1, 1, .Inference)
+    let execution = attempt(1, 1, .Program)
+    let next_inference = attempt(1, 2, .Inference)
+    let start: RunEvent = .RunStarted("When does soccer start?")
+    let infer: RunEvent = .InferenceStarted(inference)
+    let propose: RunEvent = .InferenceFinished(inference, .Ok(.Program(
+        CodeModeRequest { call_id: "soccer", source: "calendar.lookup('soccer')" },
+    )))
+    let execute: RunEvent = .ProgramStarted(execution)
+    let resolved: RunEvent = .ProgramFinished(execution, .Ok(
+        CodeModeResult { call_id: "soccer", output: "17:00" },
+    ))
+    let infer_again: RunEvent = .InferenceStarted(next_inference)
+    let direct: RunEvent = .InferenceFinished(inference, .Ok(.Answer("I don't know.")))
+    let answer: RunEvent = .InferenceFinished(next_inference, .Ok(.Answer("Soccer starts at 17:00.")))
+    let model_error: RunEvent = .InferenceFinished(inference, .Err(.Provider("Model unavailable")))
+    let later_model_error: RunEvent = .InferenceFinished(next_inference, .Err(.ScriptExhausted))
+    let executor_error: RunEvent = .ProgramFinished(execution, .Err(.Execution("Calendar unavailable")))
+    let mismatched: RunEvent = .ProgramFinished(execution, .Ok(
+        CodeModeResult { call_id: "swimming", output: "17:00" },
+    ))
+
+    // The reference model is the prefixes of these traces, plus starting a new run at
+    // any terminal prefix. This alphabet describes one program and two possible turns.
+    let traces: Vec<Vec<RunEvent>> = [
+        [start.clone(), infer.clone(), direct.clone()],
+        [start.clone(), infer.clone(), model_error.clone()],
+        [start.clone(), infer.clone(), propose.clone(), execute.clone(), executor_error.clone()],
+        [start.clone(), infer.clone(), propose.clone(), execute.clone(), resolved.clone(), infer_again.clone(), answer.clone()],
+        [start.clone(), infer.clone(), propose.clone(), execute.clone(), resolved.clone(), infer_again.clone(), later_model_error.clone()],
+    ]
+    let alphabet: Vec<RunEvent> = [
+        start.clone(), infer.clone(), propose.clone(), execute.clone(), resolved.clone(), infer_again.clone(),
+        direct.clone(), answer.clone(), model_error.clone(), later_model_error.clone(), executor_error.clone(),
+        mismatched.clone(),
+        .ProgramStarted(attempt(2, 1, .Program)),
+        .ProgramStarted(attempt(1, 1, .Inference)),
+        .InferenceFinished(AttemptId { run: 1, turn: 1, step: .Inference, number: 2 }, .Ok(.Answer("Stale."))),
+    ]
+
+    let visited: Vec<Vec<RunEvent>> = []
+    for trace in traces {
+        for length in 0..=trace.len() {
+            let prefix = trace.slice(0, length)
+            if visited.contains(prefix) {
+                continue
+            }
+            visited.push(prefix.clone())
+            provide { PrimaryStore.Memory() } {
+                for index in 0..length {
+                    PrimaryStore.append(index, prefix[index])?
+                }
+
+                for event in alphabet {
+                    let extended = prefix.clone()
+                    extended.push(event.clone())
+                    let allowed = length == trace.len() && event == start
+                    for candidate in traces {
+                        if candidate.len() > length && extended == candidate.slice(0, length + 1) {
+                            allowed = true
+                        }
+                    }
+
+                    let reconstructed: Result<Conversation, HistoryError> = try rebuild(extended)
+                    if allowed {
+                        assert reconstructed.is_ok()
+                    } else {
+                        let error: HistoryError = if length == 4 && event == mismatched {
+                            .MismatchedProgramResult
+                        } else {
+                            .InvalidTransition
+                        }
+                        let written: Result<(), StoreError> = try PrimaryStore.append(length, event)
+                        assert reconstructed == .Err(error)
+                        assert written == .Err(.InvalidEvent(error))
+                        assert PrimaryStore.history()? == prefix
+                    }
+                }
+
+                // The store must still accept a legal append after the invalid ones.
+                let next = if length == trace.len() { start.clone() } else { trace[length].clone() }
+                PrimaryStore.append(length, next)?
+                let extended = prefix.clone()
+                extended.push(move next)
+                assert PrimaryStore.history()? == extended
+            }
+        }
+    }
+    assert visited.len() == 12
+}
+
+test "memory store snapshots are owned and installations are isolated" {
+    provide { PrimaryStore.Memory() } {
+        let start: RunEvent = .RunStarted("What should we cook?")
+        PrimaryStore.append(0, start)?
+        let history = PrimaryStore.history()?
+        let begin: RunEvent = .InferenceStarted(attempt(1, 1, .Inference))
+        let conflict: Result<(), StoreError> = try PrimaryStore.append(0, begin)
+        assert conflict == .Err(.Conflict)
+        assert PrimaryStore.history()? == [start.clone()]
+        PrimaryStore.append(1, begin)?
+        assert history == [start.clone()]
+
+        provide { PrimaryStore.Memory() } {
+            assert PrimaryStore.history()?.is_empty()
+            PrimaryStore.append(0, .RunStarted("When does soccer start?"))?
+            assert PrimaryStore.history()? == [.RunStarted("When does soccer start?")]
+        }
+
+        assert PrimaryStore.history()? == [start.clone(), begin.clone()]
+        history.clear()
+        assert PrimaryStore.history()? == [start.clone(), begin.clone()]
+    }
+}
