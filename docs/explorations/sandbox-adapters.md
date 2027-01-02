@@ -57,8 +57,8 @@ const changeTitle = async () => {
 };
 ```
 
-## Proposal for discussion
+## Decision
 
 Keep a single Oil dispatcher and one adapter per engine. Each adapter translates host requests and replies and drives its own VM. Oil owns call identity, validation, authorization, recording and the decision to stop further calls. A remote adapter would keep the Oil handle on the trusted host and expose a scoped RPC method to the Worker.
 
-For [#7](https://github.com/jer-k/oil/issues/7), try replacing the [inline callback](../../agent/executor.blood) with a borrowed handle for one program. Install the dispatch service alongside the executor. Test Blood Lua and the executor test double against that service. Check the same held call and failed journal write with both. Keep the VM’s ordinary wait for a tool reply inside the adapter. Leave durable continuation to [#18](https://github.com/jer-k/oil/issues/18). No new executor interface has been adopted.
+For [#7](https://github.com/jer-k/oil/issues/7), try replacing the [inline callback](../../agent/executor.blood) with a borrowed handle for one program. Install the dispatch service alongside the executor. Test Blood Lua and the executor test double against that service. Check the same held call and failed journal write with both. Keep the VM’s ordinary wait for a tool reply inside the adapter. Leave durable continuation to [#18](https://github.com/jer-k/oil/issues/18). [D39](../decisions/sandbox-dispatch.md) records the agreed boundary.

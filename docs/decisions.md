@@ -166,6 +166,10 @@ The [composition research](explorations/composable-agents.md) gives us useful hy
 
 [Default sandbox](decisions/default-sandbox.md) · [Architecture](architecture.md)
 
+## D39 · Share one Oil dispatcher across sandbox adapters
+
+[Sandbox dispatch](decisions/sandbox-dispatch.md) · [Architecture](architecture.md)
+
 ## Recording the next decision
 
 For each new architectural decision, write a separate file in `docs/decisions/` and link it from the [architecture map](architecture.md) and this log. Give the entry a date and a stable ID. Link the question. Include a “What we explored” section with dated, direct references and what each teaches us about building or reusing the piece in Blood. See the [agent loop example](decisions/agent-loop.md#what-we-explored). State the choice, the strongest alternative, why we chose it, what it costs us, and what would make us revisit it. If a choice changes, link the old entry to the new one so the reasoning survives.

@@ -18,7 +18,9 @@ A disposable native test used the same package setup and command as the compiler
 
 To repeat the check, register `tool` and evaluate `tool(); local ok, v = pcall(tool); if not ok then tool() end; return v` in fresh VMs. Start the three counters at 12, 32 and 22. Have the host signal a synthetic hold with `lua.ErrorKind.Limit` when the count reaches 34. The results were 14, a hold and 24. Each counter advanced exactly twice. The third call inside the script never ran. This used synthetic state. A real implementation would need to preserve the original hold or journal failure separately so Oil can distinguish it from a VM budget failure.
 
-## Decision needed
+## Decision
+
+Jeremy chose the borrowed handle and shared service in [D39](../decisions/sandbox-dispatch.md).
 
 The [sandbox adapter comparison](sandbox-adapters.md) traces the same boundary through BloodJS and Cloudflare, including local approval and replay checks.
 
