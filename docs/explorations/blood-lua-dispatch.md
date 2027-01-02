@@ -10,9 +10,17 @@ Oil gives the executor a synchronous `ToolRequest -> Option<ToolOutcome>` callba
 - A separate native fixture supplied a synthetic dispatcher as a Blood service. A fresh `lua.Vm.with_hash_key` used a key from `std.crypto.SipKey.random()` and the package's standard limits. The fixture logged a successful call and a hold, then returned a host `lua.Error` of kind `Limit` on the hold. Lua stopped inside `pcall` with the fixture's error message and the counter stayed at two. This establishes service-to-service dispatch and VM termination for the fixture. Oil's real callback was outside that trial.
 - The existing Oil checkout passed 36 offline native tests, `blood check` and `blood lint` on Blood 0.0.30. These tests exercise the system Lua prototype. Integration with Oil's real dispatcher, the large-payload trial, and the per-trial limit checks remain pending for Blood Lua.
 
+## Checking where the service is installed
+
+On 2027-01-01, review reproduced the callback refusal below. A second question was whether the application could install an executor once and let the loop provide its dispatcher later. Blood 0.0.30 rejected that arrangement with `missing_provider`. The executor layer needs its dispatcher at installation. Moving `needs { Dispatch }` onto the service operation also failed with `not_built_yet`.
+
+A disposable native test used the same package setup and command as the compiler reproduction below. It installed a synthetic registry, a dispatcher using that registry and an executor using the dispatcher in one outer `provide`. Each invocation created a fresh `Program` containing a `std.sync.Mutex<u64>` counter. The executor borrowed the program and supplied it to a `lua.Host` layer. Each host call passed that program to the dispatcher, which incremented its counter. The loop recovered the final count with `Mutex.into_inner` even when execution failed.
+
+To repeat the check, register `tool` and evaluate `tool(); local ok, v = pcall(tool); if not ok then tool() end; return v` in fresh VMs. Start the three counters at 12, 32 and 22. Have the host signal a synthetic hold with `lua.ErrorKind.Limit` when the count reaches 34. The results were 14, a hold and 24. Each counter advanced exactly twice. The third call inside the script never ran. This used synthetic state. A real implementation would need to preserve the original hold or journal failure separately so Oil can distinguish it from a VM budget failure.
+
 ## Decision needed
 
-One option is to pass dispatch through a scoped Blood service. The loop would give that service ownership of the pending tool-call state for an invocation, and `lua.Host` would call it synchronously. For the calendar hold, the service would hand the loop the same saved call and prevent another dispatch. This changes how executor layers receive dispatch and where the journal cursor lives. The fixture verifies the host-service path. The executor and loop wiring would still need a shared contract test.
+One option is to install Oil’s dispatch service alongside the executor and let the loop pass a borrowed handle for each program in place of the callback. Oil would own the conversation, journal position and stop reason behind the handle. The executor would pass it back when requesting a tool. This changes the executor interface and wiring. The real dispatcher still needs a shared contract test.
 
 Another option is to retain the inline callback contract and wait for a Blood Lua API that accepts an inline host callback. The current `lua.Host` layer takes storable state and the published package API offers no inline host callback entry point. No change to the executor boundary was adopted in this experiment.
 
