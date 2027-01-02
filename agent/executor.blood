@@ -1,0 +1,11 @@
+namespace oil.agent
+
+@derive(Eq)
+pub enum ExecutorError {
+    Execution(str),
+}
+
+pub service CodeModeExecutor {
+    /// Executes one program. A successful result carries the request's call ID.
+    fn execute(request: CodeModeRequest) -> CodeModeResult fails { ExecutorError }
+}

@@ -1,0 +1,169 @@
+namespace oil.agent
+
+@derive(Copy, Eq)
+pub enum StepKind {
+    Inference,
+    Program,
+}
+
+/// IDs are local to the conversation. This loop starts one attempt per step.
+@derive(Copy, Eq)
+pub struct AttemptId {
+    pub run: u64,
+    pub turn: u64,
+    pub step: StepKind,
+    pub number: u64,
+}
+
+@derive(Eq)
+pub enum RunEvent {
+    RunStarted(str),
+    InferenceStarted(AttemptId),
+    InferenceFinished(AttemptId, Result<ModelResponse, ModelError>),
+    ProgramStarted(AttemptId),
+    ProgramFinished(AttemptId, Result<CodeModeResult, ExecutorError>),
+}
+
+@derive(Copy, Eq)
+pub enum HistoryError {
+    InvalidTransition,
+    MismatchedProgramResult,
+}
+
+@derive(Eq)
+pub struct InferenceStep {
+    pub attempt: AttemptId,
+    pub outcome: Option<Result<ModelResponse, ModelError>>,
+}
+
+@derive(Eq)
+pub struct ProgramStep {
+    pub attempt: AttemptId,
+    pub outcome: Option<Result<CodeModeResult, ExecutorError>>,
+}
+
+@derive(Eq)
+pub struct Turn {
+    pub inference: InferenceStep,
+    pub program: Option<ProgramStep>,
+}
+
+@derive(Eq)
+pub struct Run {
+    pub id: u64,
+    pub turns: Vec<Turn>,
+}
+
+@derive(Eq)
+pub enum PendingWork {
+    Inference(AttemptId),
+    InferenceOutcome(AttemptId),
+    Program(AttemptId, CodeModeRequest),
+    ProgramOutcome(AttemptId, CodeModeRequest),
+}
+
+@derive(Eq)
+pub struct Conversation {
+    /// Messages for inference. The run retains an explicitly failed program.
+    pub messages: Vec<ModelMessage>,
+    pub runs: Vec<Run>,
+    /// An outcome variant means the attempt may have been dispatched.
+    pub pending: Option<PendingWork>,
+}
+
+/// Rebuilds the conversation and outstanding work by reading facts in order.
+pub fn rebuild(history: [RunEvent]) -> Conversation fails { HistoryError } {
+    let conversation = empty_conversation()
+    for event in history {
+        apply_event(mut conversation, event)?
+    }
+    conversation
+}
+
+priv fn empty_conversation() -> Conversation {
+    Conversation { messages: [], runs: [], pending: .None }
+}
+
+priv fn apply_event(mut conversation: Conversation, event: RunEvent) fails { HistoryError } {
+    match event {
+        .RunStarted(prompt) => {
+            if conversation.pending.is_some() {
+                fail .InvalidTransition
+            }
+            let run = conversation.runs.len() + 1
+            conversation.runs.push(Run { id: run, turns: [] })
+            conversation.messages.push(.User(prompt.clone()))
+            conversation.pending = .Some(.Inference(AttemptId {
+                run: run, turn: 1, step: .Inference, number: 1,
+            }))
+        },
+        .InferenceStarted(id) => {
+            let .Some(.Inference(expected)) = conversation.pending else {
+                fail .InvalidTransition
+            }
+            if id != expected {
+                fail .InvalidTransition
+            }
+            conversation.runs[id.run - 1].turns.push(Turn {
+                inference: InferenceStep { attempt: id, outcome: .None },
+                program: .None,
+            })
+            conversation.pending = .Some(.InferenceOutcome(id))
+        },
+        .InferenceFinished(id, outcome) => {
+            let .Some(.InferenceOutcome(expected)) = conversation.pending else {
+                fail .InvalidTransition
+            }
+            if id != expected {
+                fail .InvalidTransition
+            }
+            conversation.runs[id.run - 1].turns[id.turn - 1].inference.outcome = .Some(outcome.clone())
+            conversation.pending = .None
+            if outcome is .Ok(response) {
+                conversation.messages.push(.Assistant(response.clone()))
+                if response is .Program(request) {
+                    conversation.pending = .Some(.Program(AttemptId {
+                        run: id.run, turn: id.turn, step: .Program, number: 1,
+                    }, request.clone()))
+                }
+            }
+        },
+        .ProgramStarted(id) => {
+            let .Some(.Program(expected, request)) = conversation.pending else {
+                fail .InvalidTransition
+            }
+            if id != expected {
+                fail .InvalidTransition
+            }
+            let request = request.clone()
+            conversation.runs[id.run - 1].turns[id.turn - 1].program = .Some(
+                ProgramStep { attempt: id, outcome: .None },
+            )
+            conversation.pending = .Some(.ProgramOutcome(id, move request))
+        },
+        .ProgramFinished(id, outcome) => {
+            let .Some(.ProgramOutcome(expected, request)) = conversation.pending else {
+                fail .InvalidTransition
+            }
+            if id != expected {
+                fail .InvalidTransition
+            }
+            if outcome is .Ok(result) {
+                if result.call_id != request.call_id {
+                    fail .MismatchedProgramResult
+                }
+                conversation.messages.push(.ProgramResult(result.clone()))
+                conversation.pending = .Some(.Inference(AttemptId {
+                    run: id.run, turn: id.turn + 1, step: .Inference, number: 1,
+                }))
+            } else {
+                // A later run should send complete request/result pairs to the model.
+                conversation.messages.truncate(conversation.messages.len() - 1)
+                conversation.pending = .None
+            }
+            conversation.runs[id.run - 1].turns[id.turn - 1].program = .Some(
+                ProgramStep { attempt: id, outcome: .Some(outcome.clone()) },
+            )
+        },
+    }
+}
