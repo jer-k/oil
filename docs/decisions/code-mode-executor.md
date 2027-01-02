@@ -20,6 +20,8 @@ Source review on 2027-01-01. No executor selected or tested.
 
 ## A check for later
 
+We chose [Blood Lua as the default sandbox](default-sandbox.md) after reviewing the system Lua prototype.
+
 The [first local executor experiment](../explorations/local-code-mode.md) compares the candidates on Blood 0.0.30 and verifies the local Lua binding and dispatch boundary.
 
 Run equivalent scripts against a synthetic calendar when there is a second executor. Verify the same handler inputs, permission decisions, recorded calls and returned time. Repeat with access denied and verify the handler never runs. Separately test what happens if the executor disappears while a call is pending. [D33](executor-recovery.md) defines the guarantees to verify.
