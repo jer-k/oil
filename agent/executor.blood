@@ -7,5 +7,9 @@ pub enum ExecutorError {
 
 pub service CodeModeExecutor {
     /// Executes one program. A successful result carries the request's call ID.
-    fn execute(request: CodeModeRequest) -> CodeModeResult fails { ExecutorError }
+    /// Calls the host synchronously for each tool request. None means the host could
+    /// not commit a fact and the executor should stop. A rejection or handler error
+    /// is a tool outcome the program can handle.
+    fn execute(request: CodeModeRequest, call_tool: ToolRequest -> Option<ToolOutcome>)
+        -> CodeModeResult fails { ExecutorError }
 }

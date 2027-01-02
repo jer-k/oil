@@ -9,7 +9,9 @@ priv layer CodeModeExecutor.Script(move script: Vec<Result<CodeModeResult, Execu
 {
     let calls: std.sync.Mutex<Vec<CodeModeRequest>> = std.sync.Mutex.new<Vec<CodeModeRequest>>([])
 
-    fn execute(request: CodeModeRequest) -> CodeModeResult fails { ExecutorError } {
+    fn execute(request: CodeModeRequest, call_tool: ToolRequest -> Option<ToolOutcome>)
+        -> CodeModeResult fails { ExecutorError }
+    {
         let index = calls.with { requests =>
             let index = requests.len()
             requests.push(request.clone())
@@ -38,7 +40,9 @@ priv layer Model.CheckIntent: Model needs { Model, PrimaryStore } {
 }
 
 priv layer CodeModeExecutor.CheckIntent: CodeModeExecutor needs { CodeModeExecutor, PrimaryStore } {
-    fn execute(request: CodeModeRequest) -> CodeModeResult fails { ExecutorError } {
+    fn execute(request: CodeModeRequest, call_tool: ToolRequest -> Option<ToolOutcome>)
+        -> CodeModeResult fails { ExecutorError }
+    {
         let history = PrimaryStore.history() ?? []
         assert !history.is_empty()
         assert history[history.len() - 1] is .ProgramStarted(_)
@@ -47,11 +51,12 @@ priv layer CodeModeExecutor.CheckIntent: CodeModeExecutor needs { CodeModeExecut
             fail .Execution("Expected a committed program intent")
         }
         assert request == pending
-        CodeModeExecutor.execute(request)?
+        let result = CodeModeExecutor.execute(request, call_tool)?
+        result.clone()
     }
 }
 
-priv layer PrimaryStore.FailAppendAt(position: u64): PrimaryStore needs { PrimaryStore } {
+priv layer FailAppendAt(position: u64): PrimaryStore needs { PrimaryStore } {
     fn history() -> Vec<RunEvent> fails { StoreError } {
         PrimaryStore.history()?
     }
@@ -71,6 +76,7 @@ priv fn attempt(run: u64, turn: u64, step: StepKind) -> AttemptId {
 test "direct answers finish and a later run uses the same conversation" {
     provide {
         PrimaryStore.Memory(),
+        ToolRegistry.Empty,
         Model.Faux([.Ok(.Answer("Make pasta.")), .Ok(.Answer("We have tomatoes."))]),
         Model.CheckIntent,
         CodeModeExecutor.Script([]),
@@ -145,6 +151,7 @@ test "loop records generated program turns in order and continues with matching 
 
     provide {
         PrimaryStore.Memory(),
+        ToolRegistry.Empty,
         Model.Faux(move model),
         Model.CheckIntent,
         CodeModeExecutor.Script(move executor),
@@ -208,7 +215,8 @@ test "failure at each append stops the loop at the committed prefix" {
     for position in 0..events.len() {
         provide {
             PrimaryStore.Memory(),
-            PrimaryStore.FailAppendAt(position),
+            ToolRegistry.Empty,
+            FailAppendAt(position),
             Model.Faux([.Ok(.Program(program.clone())), .Ok(.Answer("Soccer starts at 17:00."))]),
             CodeModeExecutor.Script([.Ok(result.clone())]),
         } {
@@ -252,6 +260,7 @@ test "failure at each append stops the loop at the committed prefix" {
 test "model failure commits an explicit outcome and ends the run" {
     provide {
         PrimaryStore.Memory(),
+        ToolRegistry.Empty,
         Model.Faux([.Err("Model unavailable")]),
         CodeModeExecutor.Script([]),
     } {
@@ -278,6 +287,7 @@ test "executor failure commits an explicit outcome and a later run sends complet
     let program = CodeModeRequest { call_id: "soccer", source: "calendar.lookup('soccer')" }
     provide {
         PrimaryStore.Memory(),
+        ToolRegistry.Empty,
         Model.Faux([.Ok(.Program(program.clone())), .Ok(.Answer("Make pasta."))]),
         CodeModeExecutor.Script([.Err(.Execution("Calendar unavailable"))]),
     } {
@@ -310,6 +320,7 @@ test "a mismatched executor result leaves its original intent uncertain" {
     let program = CodeModeRequest { call_id: "soccer", source: "calendar.lookup('soccer')" }
     provide {
         PrimaryStore.Memory(),
+        ToolRegistry.Empty,
         Model.Faux([.Ok(.Program(program.clone())), .Ok(.Answer("Soccer starts at 17:00."))]),
         CodeModeExecutor.Script([.Ok(CodeModeResult { call_id: "swimming", output: "17:00" })]),
     } {
